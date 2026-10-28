@@ -11,9 +11,16 @@ Fold models train on the *labeled* panel (extremes only, as in production)
 but are backtested on the *full* panel — every symbol on every date, as the
 live rebalance sees it (see src/trading/ml/promotion.py).
 
+The book is long-only (top --top-pct names, equal weight), so every result
+is shown next to an equal-weight benchmark of the whole universe; the
+information ratio (IR — Sharpe of the book's return over that benchmark) is
+the number that measures stock-picking skill. A long-only book's own Sharpe
+is mostly the market's.
+
 Reports:
-  - per-fold net/gross Sharpe, return, and max drawdown
-  - stitched out-of-sample Sharpe, net of --commission and of --alt-commission
+  - per-fold net IR, net/gross Sharpe, benchmark Sharpe, return, max drawdown
+  - stitched out-of-sample IR and Sharpe, net of --commission and of
+    --alt-commission
   - rank IC (Spearman of score vs the label-horizon forward return), with a
     t-stat over non-overlapping dates
   - the same IC for simple raw-feature baselines (does the model add anything?)
@@ -62,7 +69,6 @@ def _backtest(panel, folds, feature_cols, args, commission):
         fold_models=folds,
         feature_columns=feature_cols,
         top_pct=args.top_pct,
-        bottom_pct=args.bottom_pct,
         commission=commission,
         rebalance_every_n_days=args.rebalance_every,
     )
@@ -102,8 +108,18 @@ def main():
     parser.add_argument(
         "--rebalance-every", type=int, default=1, help="Rebalance cadence in trading days"
     )
-    parser.add_argument("--top-pct", type=float, default=0.2)
-    parser.add_argument("--bottom-pct", type=float, default=0.2)
+    parser.add_argument(
+        "--top-pct",
+        type=float,
+        default=0.2,
+        help="Long-only book size, and the fraction of each date labeled 1",
+    )
+    parser.add_argument(
+        "--bottom-pct",
+        type=float,
+        default=0.2,
+        help="Fraction of each date labeled 0 (training labels only; no shorts)",
+    )
     parser.add_argument("--commission", type=float, default=0.001)
     parser.add_argument(
         "--alt-commission",
@@ -152,39 +168,43 @@ def main():
         n_splits=args.n_splits,
         embargo_periods=args.forward_periods,
         top_pct=args.top_pct,
-        bottom_pct=args.bottom_pct,
         commission=args.commission,
         rebalance_every_n_days=args.rebalance_every,
     )
     folds = wf["folds"]
 
     # --- Per-fold portfolio performance ---------------------------------
-    print(f"\nPer-fold out-of-sample results (commission={args.commission}):")
-    print(f"{'fold':>4}  {'test window':<25} {'days':>5} {'net SR':>7} {'gross SR':>8} "
-          f"{'net ret':>8} {'max DD':>8}")
+    print(f"\nPer-fold out-of-sample results (long-only, commission={args.commission}):")
+    print(f"{'fold':>4}  {'test window':<25} {'days':>5} {'net IR':>7} {'net SR':>7} "
+          f"{'gross SR':>8} {'bench SR':>8} {'net ret':>8} {'bench ret':>9} {'max DD':>8}")
     n_net_pos = n_gross_pos = 0
     for f in folds:
         _, net = _backtest(panel, [f], feature_cols, args, args.commission)
         _, gross = _backtest(panel, [f], feature_cols, args, 0.0)
-        n_net_pos += net["sharpe_ratio"] > 0
-        n_gross_pos += gross["sharpe_ratio"] > 0
+        n_net_pos += net["information_ratio"] > 0
+        n_gross_pos += gross["information_ratio"] > 0
         td = f["test_dates"]
         window = f"{td.min().date()} -> {td.max().date()}"
-        print(f"{f['fold']:>4}  {window:<25} {len(td):>5} {net['sharpe_ratio']:>7.2f} "
-              f"{gross['sharpe_ratio']:>8.2f} {net['total_return']:>8.1%} {net['max_drawdown']:>8.1%}")
-    print(f"Folds with net Sharpe > 0: {n_net_pos}/{len(folds)}; gross > 0: {n_gross_pos}/{len(folds)}")
+        print(f"{f['fold']:>4}  {window:<25} {len(td):>5} {net['information_ratio']:>7.2f} "
+              f"{net['sharpe_ratio']:>7.2f} {gross['sharpe_ratio']:>8.2f} "
+              f"{net['benchmark_sharpe']:>8.2f} {net['total_return']:>8.1%} "
+              f"{net['benchmark_total_return']:>9.1%} {net['max_drawdown']:>8.1%}")
+    print(f"Folds beating the benchmark (IR > 0): net {n_net_pos}/{len(folds)}; "
+          f"gross {n_gross_pos}/{len(folds)}")
 
     # --- Stitched OOS curve ---------------------------------------------
     net_results, net_summary = wf["results"], wf["summary"]
     _, alt_summary = _backtest(panel, folds, feature_cols, args, args.alt_commission)
     _, gross_summary = _backtest(panel, folds, feature_cols, args, 0.0)
     n_days = len(net_results)
-    print(f"\nStitched OOS ({n_days} days): Sharpe net@{args.commission} "
-          f"{net_summary['sharpe_ratio']:.2f}, net@{args.alt_commission} "
-          f"{alt_summary['sharpe_ratio']:.2f}, gross {gross_summary['sharpe_ratio']:.2f} | "
-          f"net@{args.commission} total return {net_summary['total_return']:.1%}, "
+    print(f"\nStitched OOS ({n_days} days): IR net@{args.commission} "
+          f"{net_summary['information_ratio']:.2f}, net@{args.alt_commission} "
+          f"{alt_summary['information_ratio']:.2f}, gross {gross_summary['information_ratio']:.2f}")
+    print(f"  Sharpe net@{args.commission} {net_summary['sharpe_ratio']:.2f} vs equal-weight "
+          f"benchmark {net_summary['benchmark_sharpe']:.2f} | total return "
+          f"{net_summary['total_return']:.1%} vs {net_summary['benchmark_total_return']:.1%}, "
           f"max DD {net_summary['max_drawdown']:.1%}")
-    print(f"  (Sharpe standard error at this length ~ {np.sqrt(252 / n_days):.2f})")
+    print(f"  (IR/Sharpe standard error at this length ~ {np.sqrt(252 / n_days):.2f})")
 
     # --- Rank IC: model vs raw-feature baselines --------------------------
     scored_parts = []
@@ -210,18 +230,18 @@ def main():
         for seed in range(args.n_null):
             rand_folds = [{**f, "model": _RandomScorer(seed * 1000 + f["fold"])} for f in folds]
             _, s = _backtest(panel, rand_folds, feature_cols, args, args.commission)
-            null_sharpes.append(s["sharpe_ratio"])
+            null_sharpes.append(s["information_ratio"])
         null_sharpes = np.array(null_sharpes)
-        pct = (null_sharpes < net_summary["sharpe_ratio"]).mean()
-        print(f"\nRandom-score null ({args.n_null} trials, same cadence/costs): mean Sharpe "
+        pct = (null_sharpes < net_summary["information_ratio"]).mean()
+        print(f"\nRandom-score null ({args.n_null} trials, same cadence/costs): mean IR "
               f"{null_sharpes.mean():.2f}, 5th-95th pct [{np.percentile(null_sharpes, 5):.2f}, "
               f"{np.percentile(null_sharpes, 95):.2f}] — model beats {pct:.0%} of random books "
               "(random books also churn more, so compare gross Sharpe too)")
 
     # --- How noisy is a short gate? --------------------------------------
-    r = net_results["portfolio_return"]
+    r = net_results["active_return"]
     rolling = (r.rolling(args.window).mean() / r.rolling(args.window).std() * np.sqrt(252)).dropna()
-    print(f"\nRolling {args.window}-day net Sharpe over the OOS curve: "
+    print(f"\nRolling {args.window}-day net IR over the OOS curve: "
           f"> 0 in {(rolling > 0).mean():.0%} of windows, "
           f"range [{rolling.min():.2f}, {rolling.max():.2f}], latest {rolling.iloc[-1]:.2f}")
 

@@ -1,11 +1,18 @@
-"""Portfolio-level backtest: a daily cross-sectional long/short book driven by
+"""Portfolio-level backtest: a daily cross-sectional book driven by
 walk-forward fold models.
 
 Unlike ``VectorizedBacktest`` (one instrument, one position, one equity
 curve), this scores the whole universe on each rebalance date with the fold
-model trained only on data before that date, forms a long/short book from
-the top/bottom of the ranked scores, and aggregates into a single portfolio
-equity curve.
+model trained only on data before that date, forms a book from the top (and,
+with ``bottom_pct > 0``, the bottom) of the ranked scores, and aggregates into
+a single portfolio equity curve.
+
+Long-only (``bottom_pct=0``, the default) books carry market beta, so their
+raw Sharpe mostly measures the market. Results therefore also carry an
+equal-weight benchmark of every scored symbol (``benchmark_return``) and the
+book's return over it (``active_return``); the summary's
+``information_ratio`` — the Sharpe of ``active_return`` — is what measures
+stock-picking skill.
 
 Known limitations (documented here, not fixed):
 - Survivorship bias: the panel's universe reflects symbols with data
@@ -37,7 +44,7 @@ class PortfolioBacktest:
         symbol_col: str = "symbol",
         close_col: str = "close",
         top_pct: float = 0.2,
-        bottom_pct: float = 0.2,
+        bottom_pct: float = 0.0,
         commission: float = 0.001,
         rebalance_every_n_days: int = 1,
         initial_capital: float = 100000.0,
@@ -62,7 +69,9 @@ class PortfolioBacktest:
             top_pct: Fraction of each rebalance date's eligible universe
                 held long.
             bottom_pct: Fraction of each rebalance date's eligible universe
-                held short.
+                held short. 0 (default) = long-only: the long leg carries
+                the whole book (weights sum to 1). Otherwise the book is
+                dollar-neutral, 0.5 per leg.
             commission: Flat commission fraction applied to turnover, same
                 convention as ``VectorizedBacktest``.
             rebalance_every_n_days: Rebalance cadence in trading days within
@@ -96,41 +105,44 @@ class PortfolioBacktest:
         return rows
 
     def _build_book(self, scored: pd.DataFrame) -> pd.DataFrame:
-        """Rank each date's cross-section and assign equal-weight, dollar-neutral legs."""
+        """Rank each date's cross-section and assign equal-weight legs.
+
+        Long-only when ``bottom_pct`` is 0 (long leg weights sum to 1);
+        otherwise dollar-neutral (0.5 per leg).
+        """
         books = []
         for date, group in scored.groupby(self.date_col):
             n = len(group)
             n_long = max(1, int(round(n * self.top_pct)))
-            n_short = max(1, int(round(n * self.bottom_pct)))
+            n_short = max(1, int(round(n * self.bottom_pct))) if self.bottom_pct > 0 else 0
             if n_long + n_short > n:
                 continue  # universe too small to form both legs without overlap
 
             ranked = group.sort_values("score", ascending=False)
             longs = ranked.iloc[:n_long]
-            shorts = ranked.iloc[-n_short:]
-
-            books.append(
-                pd.concat(
-                    [
-                        pd.DataFrame(
-                            {
-                                self.date_col: date,
-                                self.symbol_col: longs[self.symbol_col].values,
-                                "side": "long",
-                                "weight": 0.5 / n_long,
-                            }
-                        ),
-                        pd.DataFrame(
-                            {
-                                self.date_col: date,
-                                self.symbol_col: shorts[self.symbol_col].values,
-                                "side": "short",
-                                "weight": -0.5 / n_short,
-                            }
-                        ),
-                    ]
+            legs = [
+                pd.DataFrame(
+                    {
+                        self.date_col: date,
+                        self.symbol_col: longs[self.symbol_col].values,
+                        "side": "long",
+                        "weight": (0.5 if n_short else 1.0) / n_long,
+                    }
                 )
-            )
+            ]
+            if n_short:
+                shorts = ranked.iloc[-n_short:]
+                legs.append(
+                    pd.DataFrame(
+                        {
+                            self.date_col: date,
+                            self.symbol_col: shorts[self.symbol_col].values,
+                            "side": "short",
+                            "weight": -0.5 / n_short,
+                        }
+                    )
+                )
+            books.append(pd.concat(legs))
 
         if not books:
             raise ValueError(
@@ -201,10 +213,25 @@ class PortfolioBacktest:
         turnover.iloc[0] = weight_wide.iloc[0].abs().sum()
         daily_net = daily_gross - turnover * self.commission
 
+        # Benchmark: equal weight in every symbol scored that date (the
+        # universe the book picks from), rebalanced daily, cost-free.
+        in_universe = (
+            scored.assign(_in=1.0)
+            .pivot_table(index=self.date_col, columns=self.symbol_col, values="_in")
+            .reindex(index=all_dates, columns=next_return.columns)
+        )
+        benchmark = next_return.where(in_universe.notna()).mean(axis=1)
+
         result = pd.DataFrame(
-            {self.date_col: daily_net.index, "portfolio_return": daily_net.values}
+            {
+                self.date_col: daily_net.index,
+                "portfolio_return": daily_net.values,
+                "benchmark_return": benchmark.reindex(daily_net.index).values,
+            }
         )
         result = result.dropna(subset=["portfolio_return"]).reset_index(drop=True)
+        result["benchmark_return"] = result["benchmark_return"].fillna(0.0)
+        result["active_return"] = result["portfolio_return"] - result["benchmark_return"]
         result["cumulative_return"] = (1 + result["portfolio_return"]).cumprod()
         result["equity"] = self.initial_capital * result["cumulative_return"]
         result["cumulative_max"] = result["equity"].cummax()
@@ -219,13 +246,22 @@ class PortfolioBacktest:
         """Summary stats for the portfolio equity curve.
 
         Returns:
-            Dict from ``PerformanceMetrics.calculate_all``.
+            Dict from ``PerformanceMetrics.calculate_all``, plus
+            ``benchmark_sharpe``, ``benchmark_total_return`` and
+            ``information_ratio`` (annualized Sharpe of ``active_return``).
 
         Raises:
             ValueError: If :meth:`run` hasn't been called yet.
         """
         if self.results is None:
             raise ValueError("Run backtest first by calling run()")
-        return PerformanceMetrics.calculate_all(
+        summary = PerformanceMetrics.calculate_all(
             self.results["portfolio_return"], self.results["equity"]
         )
+        bench = self.results["benchmark_return"]
+        summary["benchmark_sharpe"] = PerformanceMetrics.sharpe_ratio(bench)
+        summary["benchmark_total_return"] = float((1 + bench).prod() - 1)
+        summary["information_ratio"] = PerformanceMetrics.sharpe_ratio(
+            self.results["active_return"]
+        )
+        return summary

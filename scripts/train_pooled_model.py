@@ -59,8 +59,20 @@ def main():
         "--panel-cache-path", default=None, help="Optional parquet cache path for the panel"
     )
     parser.add_argument("--min-history", type=int, default=70)
-    parser.add_argument("--top-quantile", type=float, default=0.2)
-    parser.add_argument("--bottom-quantile", type=float, default=0.2)
+    parser.add_argument(
+        "--top-quantile",
+        type=float,
+        default=0.2,
+        help="Label: fraction of each date labeled 1 (winners). Also the long-only "
+        "book's size in both gates' backtests — keep it equal to the live --top-pct",
+    )
+    parser.add_argument(
+        "--bottom-quantile",
+        type=float,
+        default=0.2,
+        help="Label: fraction of each date labeled 0 (losers). Training only — the "
+        "book is long-only",
+    )
     parser.add_argument("--n-estimators", type=int, default=200)
     parser.add_argument("--max-depth", type=int, default=5)
     parser.add_argument("--min-samples-leaf", type=int, default=30)
@@ -75,9 +87,9 @@ def main():
         "--min-sharpe",
         type=float,
         default=0.0,
-        help="Promotion bar: the holdout backtest's Sharpe ratio must exceed "
-        "this or the model is not saved (default 0.0 — must be profitable "
-        "out-of-sample)",
+        help="Promotion bar: the holdout backtest's information ratio (vs the "
+        "equal-weight universe) must exceed this or the model is not saved "
+        "(default 0.0 — must beat the universe out-of-sample)",
     )
     parser.add_argument(
         "--wf-splits",
@@ -89,8 +101,9 @@ def main():
         "--wf-min-sharpe",
         type=float,
         default=0.5,
-        help="Method gate: stitched walk-forward out-of-sample Sharpe, net of "
-        "--commission, must exceed this (default 0.5)",
+        help="Method gate: stitched walk-forward out-of-sample information ratio "
+        "(long-only book vs the equal-weight universe), net of --commission, must "
+        "exceed this (default 0.5)",
     )
     parser.add_argument(
         "--commission",
@@ -156,14 +169,15 @@ def main():
         model_params=model_params,
         n_splits=args.wf_splits,
         top_pct=args.top_quantile,
-        bottom_pct=args.bottom_quantile,
         commission=args.commission,
         min_sharpe=args.wf_min_sharpe,
     )
     wf_sharpe = wf_gate["summary"]["sharpe_ratio"]
+    wf_ir = wf_gate["value"]
     logger.info(
         f"Walk-forward method gate ({args.wf_splits} folds, {wf_gate['n_days']} OOS dates): "
-        f"sharpe={wf_sharpe:.3f} (bar: >{args.wf_min_sharpe}), "
+        f"information_ratio={wf_ir:.3f} (bar: >{args.wf_min_sharpe}), sharpe={wf_sharpe:.3f} "
+        f"vs benchmark {wf_gate['summary']['benchmark_sharpe']:.3f}, "
         f"max_drawdown={wf_gate['summary']['max_drawdown']:.3%}"
     )
 
@@ -174,23 +188,24 @@ def main():
         model_params=model_params,
         holdout_days=args.holdout_days,
         top_pct=args.top_quantile,
-        bottom_pct=args.bottom_quantile,
         commission=args.commission,
         min_sharpe=args.min_sharpe,
     )
     sharpe = gate["summary"]["sharpe_ratio"]
+    holdout_ir = gate["value"]
     holdout_dates = gate["holdout_dates"]
     logger.info(
         f"Holdout artifact gate ({holdout_dates.min().date()} -> {holdout_dates.max().date()}, "
-        f"{len(holdout_dates)} dates): sharpe={sharpe:.3f} "
-        f"(bar: >{args.min_sharpe}), max_drawdown={gate['summary']['max_drawdown']:.3%}"
+        f"{len(holdout_dates)} dates): information_ratio={holdout_ir:.3f} "
+        f"(bar: >{args.min_sharpe}), sharpe={sharpe:.3f}, "
+        f"max_drawdown={gate['summary']['max_drawdown']:.3%}"
     )
 
     failures = []
     if not wf_gate["passed"]:
-        failures.append(f"walk-forward Sharpe {wf_sharpe:.3f} <= {args.wf_min_sharpe}")
+        failures.append(f"walk-forward information ratio {wf_ir:.3f} <= {args.wf_min_sharpe}")
     if not gate["passed"]:
-        failures.append(f"holdout Sharpe {sharpe:.3f} <= {args.min_sharpe}")
+        failures.append(f"holdout information ratio {holdout_ir:.3f} <= {args.min_sharpe}")
 
     if failures and not args.force:
         logger.error(
@@ -211,12 +226,16 @@ def main():
     model.save(
         args.model_path,
         extra_metadata={
+            "long_only": True,
+            "top_pct": args.top_quantile,
             "holdout_sharpe": sharpe,
+            "holdout_information_ratio": holdout_ir,
             "holdout_summary": gate["summary"],
             "holdout_start": str(holdout_dates.min().date()),
             "holdout_end": str(holdout_dates.max().date()),
             "holdout_passed": gate["passed"],
             "wf_sharpe": wf_sharpe,
+            "wf_information_ratio": wf_ir,
             "wf_summary": wf_gate["summary"],
             "wf_splits": args.wf_splits,
             "wf_oos_days": wf_gate["n_days"],

@@ -223,5 +223,56 @@ class TestValidateWalkForwardPromotion:
         assert result["passed"] is False
 
 
+class TestLongOnlyGates:
+    def test_long_only_gates_on_information_ratio(self):
+        panel, labeled = _make_panels(signal_strength=5.0, seed=7)
+
+        result = validate_walk_forward_promotion(
+            labeled,
+            panel,
+            feature_cols=["signal"],
+            model_params=_SMALL_MODEL_PARAMS,
+            n_splits=3,
+            top_pct=0.25,
+            min_sharpe=0.5,
+        )
+
+        assert result["metric"] == "information_ratio"
+        assert result["value"] == result["summary"]["information_ratio"]
+        assert result["passed"] is True
+
+    def test_long_only_noise_fails_on_information_ratio(self):
+        panel, labeled = _make_panels(signal_strength=0.0, seed=8)
+
+        result = validate_walk_forward_promotion(
+            labeled,
+            panel,
+            feature_cols=["signal"],
+            model_params=_SMALL_MODEL_PARAMS,
+            n_splits=3,
+            top_pct=0.25,
+            commission=0.001,
+            min_sharpe=0.5,
+        )
+
+        assert result["passed"] is False
+
+    def test_long_short_still_gates_on_sharpe(self):
+        panel, labeled = _make_panels(signal_strength=5.0, seed=9)
+
+        result = validate_holdout_promotion(
+            labeled,
+            panel,
+            feature_cols=["signal"],
+            model_params=_SMALL_MODEL_PARAMS,
+            holdout_days=HOLDOUT_DAYS,
+            top_pct=0.25,
+            bottom_pct=0.25,
+        )
+
+        assert result["metric"] == "sharpe_ratio"
+        assert result["value"] == result["summary"]["sharpe_ratio"]
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

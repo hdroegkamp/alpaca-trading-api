@@ -1,7 +1,7 @@
 """Portfolio ML page — pooled, cross-sectional stock-picking.
 
 Trains ONE Random Forest across a whole universe (not one model per symbol),
-ranks the universe by predicted score each day, and backtests a long/short
+ranks the universe by predicted score each day, and backtests a long-only
 book built from that ranking. This is the "which stocks to buy/sell today"
 view — for a single-symbol diagnostic walkthrough, see the ML Analysis page.
 """
@@ -32,7 +32,7 @@ from src.trading.backtest.portfolio import PortfolioBacktest
 st.title("Portfolio ML — Cross-Sectional Stock Picking")
 st.markdown(
     "One pooled Random Forest trained across the whole universe, ranked "
-    "cross-sectionally each day, backtested as a long/short book. Scores "
+    "cross-sectionally each day, backtested as a long-only book. Scores "
     "from a per-symbol model aren't comparable across symbols — this is "
     "what makes ranking a universe possible."
 )
@@ -358,7 +358,7 @@ with tab3:
     st.header("Portfolio Backtest")
     st.info(
         "Costs are a flat commission fraction on turnover only — no slippage "
-        "or market-impact model. Daily long/short rebalancing across many "
+        "or market-impact model. Daily rebalancing across many "
         "names generates substantial turnover, so results are sensitive to "
         "the book size and rebalance cadence below.",
         icon="⚠️",
@@ -371,8 +371,7 @@ with tab3:
 
         with col1:
             st.subheader("Backtest Configuration")
-            top_pct = st.slider("Long Leg %", 0.05, 0.5, 0.2, 0.05)
-            bottom_pct = st.slider("Short Leg %", 0.05, 0.5, 0.2, 0.05)
+            top_pct = st.slider("Long Book % (long-only)", 0.05, 0.5, 0.2, 0.05)
             commission = (
                 st.number_input("Commission (%)", value=0.1, step=0.05) / 100
             )
@@ -393,7 +392,6 @@ with tab3:
                             fold_models=wf["fold_metrics"],
                             feature_columns=feature_cols,
                             top_pct=top_pct,
-                            bottom_pct=bottom_pct,
                             commission=commission,
                             rebalance_every_n_days=rebalance_every_n_days,
                             initial_capital=initial_capital,

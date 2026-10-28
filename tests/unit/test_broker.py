@@ -143,7 +143,7 @@ class TestSubmitTargetWeights:
         assert row["status"] == "skipped"
         client.submit_order.assert_not_called()
 
-    def test_short_target_on_new_symbol_sells(self):
+    def test_short_target_is_rejected_by_default(self):
         broker, client = _make_broker(equity=100_000.0, positions=[])
 
         results = broker.submit_target_weights(
@@ -153,8 +153,36 @@ class TestSubmitTargetWeights:
         )
 
         row = next(r for r in results if r["symbol"] == "TSLA")
+        assert row["status"] == "rejected_short_not_allowed"
+        client.submit_order.assert_not_called()
+
+    def test_short_target_sells_when_shorting_allowed(self):
+        broker, client = _make_broker(equity=100_000.0, positions=[])
+
+        results = broker.submit_target_weights(
+            target_weights={"TSLA": -0.2},
+            prices={"TSLA": 200.0},
+            dry_run=False,
+            allow_short=True,
+        )
+
+        row = next(r for r in results if r["symbol"] == "TSLA")
         assert row["side"] == "sell"
         assert row["qty"] == 100  # 0.2 * 100_000 / 200
+
+    def test_existing_short_is_covered_when_shorting_disabled(self):
+        broker, client = _make_broker(
+            equity=100_000.0, positions=[_position("TSLA", 30, PositionSide.SHORT)]
+        )
+
+        results = broker.submit_target_weights(
+            target_weights={}, prices={"TSLA": 200.0}, dry_run=False
+        )
+
+        row = next(r for r in results if r["symbol"] == "TSLA")
+        assert row["side"] == "buy"
+        assert row["qty"] == 30
+        assert row["status"] == "submitted"
 
 
 class TestSubmitOrderErrors:

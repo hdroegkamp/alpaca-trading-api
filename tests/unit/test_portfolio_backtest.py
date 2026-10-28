@@ -127,6 +127,54 @@ class TestPortfolioBacktest:
         net_by_date = bt.book.groupby("date")["weight"].sum()
         assert np.allclose(net_by_date.values, 0.0, atol=1e-9)
 
+    def test_long_only_by_default_fully_invested(self):
+        panel, usable_dates = _make_panel()
+
+        bt = PortfolioBacktest(
+            panel=panel,
+            fold_models=[_fold_over(usable_dates)],
+            feature_columns=["true_forward_return"],
+            top_pct=1 / 3,
+        )
+        bt.run()
+
+        assert (bt.book["weight"] > 0).all()
+        assert (bt.book["side"] == "long").all()
+        assert np.allclose(bt.book.groupby("date")["weight"].sum().values, 1.0)
+
+    def test_benchmark_is_equal_weight_universe_return(self):
+        panel, usable_dates = _make_panel()
+
+        bt = PortfolioBacktest(
+            panel=panel,
+            fold_models=[_fold_over(usable_dates)],
+            feature_columns=["true_forward_return"],
+            commission=0.0,
+        )
+        results = bt.run()
+
+        expected = panel.groupby("date")["true_forward_return"].mean().reindex(results["date"])
+        assert np.allclose(results["benchmark_return"].values, expected.values)
+        assert np.allclose(
+            results["active_return"], results["portfolio_return"] - results["benchmark_return"]
+        )
+
+    def test_perfect_foresight_long_book_beats_benchmark(self):
+        panel, usable_dates = _make_panel()
+
+        bt = PortfolioBacktest(
+            panel=panel,
+            fold_models=[_fold_over(usable_dates)],
+            feature_columns=["true_forward_return"],
+            top_pct=1 / 3,
+            commission=0.0,
+        )
+        bt.run()
+        summary = bt.get_summary()
+
+        assert summary["information_ratio"] > 0
+        assert summary["total_return"] > summary["benchmark_total_return"]
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

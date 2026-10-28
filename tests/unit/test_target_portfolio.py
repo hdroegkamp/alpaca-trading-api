@@ -19,6 +19,22 @@ def _scored(scores):
 
 
 class TestBuildTargetWeights:
+    def test_long_only_by_default(self):
+        scored = _scored({f"SYM{i}": i / 10 for i in range(10)})
+
+        weights = build_target_weights(scored, top_pct=0.2)
+
+        assert weights == {"SYM9": pytest.approx(0.5), "SYM8": pytest.approx(0.5)}
+
+    def test_long_only_weights_sum_to_one(self):
+        scored = _scored({f"SYM{i}": i for i in range(50)})
+
+        weights = build_target_weights(scored, top_pct=0.2)
+
+        assert len(weights) == 10
+        assert all(w > 0 for w in weights.values())
+        assert sum(weights.values()) == pytest.approx(1.0)
+
     def test_top_and_bottom_legs_selected_correctly(self):
         scored = _scored({f"SYM{i}": i / 10 for i in range(10)})  # scores 0.0..0.9
 

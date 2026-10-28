@@ -24,6 +24,13 @@ would pick each day's book from that day's hindsight winners and losers,
 and drop realized returns whenever a held name isn't an extreme mover the
 next day. Models train on the labeled panel; they are judged on the panel the
 live rebalance actually sees.
+
+What a gate measures depends on the book (:func:`gate_metric`): a long/short
+book is judged on its Sharpe; a long-only book (``bottom_pct=0``, the default)
+on its information ratio over the equal-weight universe. A long-only book's
+own Sharpe mostly reflects the market — in a bull run it clears a Sharpe bar
+just by being long — so ``min_sharpe`` is applied to the Sharpe of its
+*active* returns instead.
 """
 
 from typing import Any, Dict, List, Optional
@@ -33,6 +40,11 @@ import pandas as pd
 from ..backtest.portfolio import PortfolioBacktest
 from .panel_split import assert_no_leakage, panel_holdout_split
 from .pooled_model import PooledForestModel
+
+
+def gate_metric(bottom_pct: float) -> str:
+    """Summary key a gate compares to its bar: IR for long-only, Sharpe for long/short."""
+    return "information_ratio" if bottom_pct == 0 else "sharpe_ratio"
 
 
 def _check_backtest_panel(
@@ -61,7 +73,7 @@ def walk_forward_backtest(
     n_splits: int = 10,
     embargo_periods: int = 1,
     top_pct: float = 0.2,
-    bottom_pct: float = 0.2,
+    bottom_pct: float = 0.0,
     commission: float = 0.001,
     rebalance_every_n_days: int = 1,
     target_col: str = "target",
@@ -80,7 +92,8 @@ def walk_forward_backtest(
         embargo_periods: Gap, in unique dates, between each fold's train and
             test range — size to the label's ``forward_periods``.
         top_pct: Long-leg fraction of each date's cross-section.
-        bottom_pct: Short-leg fraction of each date's cross-section.
+        bottom_pct: Short-leg fraction of each date's cross-section
+            (0 = long-only).
         commission: Flat commission fraction on turnover.
         rebalance_every_n_days: Rebalance cadence within each fold.
         target_col: Binary target column.
@@ -128,7 +141,7 @@ def validate_walk_forward_promotion(
     n_splits: int = 10,
     embargo_periods: int = 1,
     top_pct: float = 0.2,
-    bottom_pct: float = 0.2,
+    bottom_pct: float = 0.0,
     commission: float = 0.001,
     min_sharpe: float = 0.5,
     target_col: str = "target",
@@ -144,18 +157,20 @@ def validate_walk_forward_promotion(
         n_splits: Number of expanding-window folds.
         embargo_periods: Gap between each fold's train and test range.
         top_pct: Long-leg fraction for the backtest's book.
-        bottom_pct: Short-leg fraction for the backtest's book.
+        bottom_pct: Short-leg fraction for the backtest's book (0 = long-only).
         commission: Flat commission fraction on turnover.
-        min_sharpe: Promotion bar — the stitched out-of-sample Sharpe,
-            net of ``commission``, must exceed this. Default 0.5: over years
-            of OOS dates the Sharpe's standard error is ~0.3, so this asks for
-            an edge that is unlikely to be noise, not merely positive.
+        min_sharpe: Promotion bar — the stitched out-of-sample
+            :func:`gate_metric` (Sharpe, or for long-only the information
+            ratio), net of ``commission``, must exceed this. Default 0.5:
+            over years of OOS dates its standard error is ~0.3, so this asks
+            for an edge that is unlikely to be noise, not merely positive.
         target_col: Binary target column.
         date_col: Column identifying each cross-section.
 
     Returns:
         Dict with ``passed`` (bool), ``summary``, ``results``, ``folds``,
-        ``n_days`` (stitched OOS length), and ``min_sharpe``.
+        ``n_days`` (stitched OOS length), ``metric`` (the summary key
+        gated on), ``value`` (its value) and ``min_sharpe``.
     """
     wf = walk_forward_backtest(
         labeled_panel,
@@ -170,10 +185,14 @@ def validate_walk_forward_promotion(
         target_col=target_col,
         date_col=date_col,
     )
+    metric = gate_metric(bottom_pct)
+    value = wf["summary"][metric]
     return {
         **wf,
-        "passed": wf["summary"]["sharpe_ratio"] > min_sharpe,
+        "passed": value > min_sharpe,
         "n_days": len(wf["results"]),
+        "metric": metric,
+        "value": value,
         "min_sharpe": min_sharpe,
     }
 
@@ -186,7 +205,7 @@ def validate_holdout_promotion(
     holdout_days: int = 60,
     embargo_periods: int = 1,
     top_pct: float = 0.2,
-    bottom_pct: float = 0.2,
+    bottom_pct: float = 0.0,
     commission: float = 0.001,
     min_sharpe: float = 0.0,
     target_col: str = "target",
@@ -210,12 +229,14 @@ def validate_holdout_promotion(
         embargo_periods: Gap, in unique dates, between training and the
             holdout window (see ``panel_holdout_split``).
         top_pct: Long-leg fraction for the holdout backtest's book.
-        bottom_pct: Short-leg fraction for the holdout backtest's book.
+        bottom_pct: Short-leg fraction for the holdout backtest's book
+            (0 = long-only).
         commission: Flat commission fraction on turnover.
-        min_sharpe: Promotion bar — the holdout Sharpe ratio must exceed
-            this to pass. Default 0.0 (must be profitable out-of-sample;
-            rejects only an obviously broken retrain — too short a window to
-            certify an edge, which is :func:`validate_walk_forward_promotion`'s job).
+        min_sharpe: Promotion bar — the holdout :func:`gate_metric` (Sharpe,
+            or for long-only the information ratio) must exceed this to pass.
+            Default 0.0 (must beat its bar out-of-sample; rejects only an
+            obviously broken retrain — too short a window to certify an
+            edge, which is :func:`validate_walk_forward_promotion`'s job).
         target_col: Binary target column.
         date_col: Column identifying each cross-section.
 
@@ -223,7 +244,7 @@ def validate_holdout_promotion(
         Dict with ``passed`` (bool), ``summary`` (the backtest's
         ``PerformanceMetrics.calculate_all`` dict), ``holdout_dates``
         (``DatetimeIndex``), ``book`` (the backtest's ``date, symbol, side,
-        weight`` frame), and ``min_sharpe``.
+        weight`` frame), ``metric``, ``value`` and ``min_sharpe``.
     """
     _check_backtest_panel(labeled_panel, panel, date_col, target_col)
 
@@ -257,11 +278,14 @@ def validate_holdout_promotion(
     )
     backtest.run()
     summary = backtest.get_summary()
+    metric = gate_metric(bottom_pct)
 
     return {
-        "passed": summary["sharpe_ratio"] > min_sharpe,
+        "passed": summary[metric] > min_sharpe,
         "summary": summary,
         "holdout_dates": split["holdout_dates"],
         "book": backtest.book,
+        "metric": metric,
+        "value": summary[metric],
         "min_sharpe": min_sharpe,
     }

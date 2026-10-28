@@ -96,6 +96,7 @@ class AlpacaBroker:
         dry_run: bool = True,
         min_trade_dollars: float = 50.0,
         risk_manager: Optional[RiskManager] = None,
+        allow_short: bool = False,
     ) -> List[Dict[str, Any]]:
         """Rebalance the account toward ``target_weights``.
 
@@ -117,6 +118,10 @@ class AlpacaBroker:
             risk_manager: If given, ``check_position_size`` gates each
                 *target* position before it is sized; a rejected symbol is
                 skipped (with the reason recorded), never raised.
+            allow_short: If False (default), a negative target weight is
+                rejected (``rejected_short_not_allowed``) instead of opening
+                or growing a short. Existing shorts are still covered when
+                their target is 0.
 
         Returns:
             List of ``{symbol, side, qty, status, detail}`` dicts, one per
@@ -132,6 +137,18 @@ class AlpacaBroker:
             target_weight = target_weights.get(symbol, 0.0)
             price = prices.get(symbol)
             current_qty = current_positions.get(symbol, 0.0)
+
+            if target_weight < 0 and not allow_short:
+                results.append(
+                    _row(
+                        symbol,
+                        None,
+                        0,
+                        "rejected_short_not_allowed",
+                        f"target weight {target_weight:.4f} < 0 and shorting is disabled",
+                    )
+                )
+                continue
 
             if price is None or price <= 0:
                 results.append(

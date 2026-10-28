@@ -3,9 +3,10 @@
 
 Refreshes a small rolling window of bars, scores the latest cross-section
 with a previously trained PooledForestModel (see train_pooled_model.py),
-builds a long/short target book (src.trading.execution.target_portfolio),
-and rebalances the Alpaca account toward it
-(src.trading.execution.broker.AlpacaBroker).
+builds a long-only target book of the top --top-pct names
+(src.trading.execution.target_portfolio), and rebalances the Alpaca account
+toward it (src.trading.execution.broker.AlpacaBroker, which refuses short
+orders).
 
 Defaults to a dry run — pass --live to actually submit orders. Appends one
 row to data/live/equity_log.csv and one row per order considered to
@@ -107,13 +108,18 @@ def main():
         help="Calendar days of history to keep refreshed (default 250, comfortably "
         "clears the 60-day rolling-volatility feature's warmup)",
     )
-    parser.add_argument("--top-pct", type=float, default=0.2)
-    parser.add_argument("--bottom-pct", type=float, default=0.2)
+    parser.add_argument(
+        "--top-pct",
+        type=float,
+        default=0.2,
+        help="Fraction of the universe held long (long-only, equal weight)",
+    )
     parser.add_argument(
         "--capital-fraction",
         type=float,
         default=0.5,
-        help="Fraction of account equity to deploy (default 0.5 for this first live pass)",
+        help="Fraction of account equity to deploy (default 0.5 for this first live "
+        "pass); the long-only book's weights sum to 1 before this scaling",
     )
     parser.add_argument("--min-trade-dollars", type=float, default=50.0)
     parser.add_argument("--max-position-pct", type=float, default=0.2)
@@ -194,9 +200,7 @@ def main():
     scored = model.predict_scores(today_slice)
     scored = scored.merge(today_slice[["symbol", "close"]], on="symbol", how="left")
 
-    target_weights = build_target_weights(
-        scored, top_pct=args.top_pct, bottom_pct=args.bottom_pct
-    )
+    target_weights = build_target_weights(scored, top_pct=args.top_pct)
     scaled_weights = {sym: w * args.capital_fraction for sym, w in target_weights.items()}
     prices = dict(zip(scored["symbol"], scored["close"]))
 

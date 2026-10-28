@@ -287,8 +287,16 @@ allowed, reason = risk_mgr.check_position_size(
 
 ## Live Paper Trading
 
-Turns the pooled cross-sectional model into a real (paper-account) long/short book via
-`src/trading/execution/`. Nothing here is auto-scheduled — you decide when it runs.
+Turns the pooled cross-sectional model into a real (paper-account) **long-only** book via
+`src/trading/execution/`: the top `--top-pct` (default 20%) of the universe by model score,
+equal weight. `AlpacaBroker` rejects any negative target weight
+(`rejected_short_not_allowed`), so no run can open a short. Nothing here is auto-scheduled —
+you decide when it runs.
+
+A long-only book mostly moves with the market, so every backtest also reports an
+**equal-weight benchmark** of the whole universe and the book's **information ratio** (IR —
+the Sharpe of its return over that benchmark). IR is what the gates below measure; a raw
+Sharpe would pass any long book in a bull market.
 
 ### One-time setup
 
@@ -333,13 +341,13 @@ Before saving, two gates must pass (both backtest with `PortfolioBacktest`, net 
 `--commission`, default 0.001):
 
 1. **Method gate (walk-forward).** Trains `--wf-splits` (default 10) expanding-window fold
-   models and stitches their out-of-sample books into one ~10-year curve. Its Sharpe must
+   models and stitches their out-of-sample books into one ~10-year curve. Its IR must
    clear `--wf-min-sharpe` (default 0.5). This is the gate that certifies an edge — over
-   ~2,400 OOS days the Sharpe's standard error is ~0.3.
+   ~2,400 OOS days the IR's standard error is ~0.3.
 2. **Artifact gate (holdout).** Holds out the most recent `--holdout-days` (default 60)
    dates, trains a candidate with the production hyperparameters on the rest, and requires
-   holdout Sharpe > `--min-sharpe` (default 0.0). This only catches an obviously broken
-   retrain — a 60-day Sharpe has a standard error of ~2, so it cannot tell skill from luck.
+   holdout IR > `--min-sharpe` (default 0.0). This only catches an obviously broken
+   retrain — a 60-day IR has a standard error of ~2, so it cannot tell skill from luck.
 
 If either fails, the model is **not saved** and the command exits non-zero; override with
 `--force` if you've reviewed why and want to save anyway. Both gates' metrics are stashed in
