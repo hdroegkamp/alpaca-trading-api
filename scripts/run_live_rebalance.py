@@ -27,9 +27,15 @@ until the market closes), so live market-order fills will differ slightly
 from the price used to size them — the same kind of simplification the
 backtest's own docs call out for slippage.
 
+Rebalance cadence: with --rebalance-every N (trading days), a run only
+trades once N new daily bars have closed since the last rebalance of the same
+mode; every other run still checks the circuit breaker and logs one
+equity row tagged action=hold, so the book is marked daily either way.
+
 Usage:
     python scripts/run_live_rebalance.py --universe starter
     python scripts/run_live_rebalance.py --universe starter --live
+    python scripts/run_live_rebalance.py --universe universes/liquid_top200_2016.txt --rebalance-every 21 --live
 """
 
 import argparse
@@ -85,6 +91,19 @@ def append_log(path: Path, row: dict):
     pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False)
 
 
+def last_rebalance_signal_date(path: Path, mode: str):
+    """Signal date of the most recent rebalance logged in ``mode``, or None."""
+    if not path.exists():
+        return None
+    history = pd.read_csv(path)
+    if "action" not in history.columns:
+        return None
+    done = history[(history["mode"] == mode) & (history["action"] == "rebalance")]
+    if done.empty:
+        return None
+    return pd.Timestamp(done["signal_date"].iloc[-1]).date()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Daily live/paper cross-sectional rebalance")
     parser.add_argument(
@@ -120,6 +139,19 @@ def main():
         default=0.5,
         help="Fraction of account equity to deploy (default 0.5 for this first live "
         "pass); the long-only book's weights sum to 1 before this scaling",
+    )
+    parser.add_argument(
+        "--rebalance-every",
+        type=int,
+        default=1,
+        help="Trade only once this many new daily bars have closed since the last "
+        "rebalance in the same mode (default 1 = every run). Match the model's "
+        "label horizon (train_pooled_model.py --forward-periods)",
+    )
+    parser.add_argument(
+        "--force-rebalance",
+        action="store_true",
+        help="Rebalance on this run even if --rebalance-every hasn't elapsed",
     )
     parser.add_argument("--min-trade-dollars", type=float, default=50.0)
     parser.add_argument("--max-position-pct", type=float, default=0.2)
@@ -187,23 +219,6 @@ def main():
         logger.info("Market is closed — skipping this run.")
         return
 
-    if not args.skip_refresh:
-        refresh_data(symbols, store, args.timeframe, args.lookback_days)
-
-    panel = build_panel(symbols, store, timeframe=args.timeframe, min_history=70)
-    latest_date = panel["date"].max()
-    today_slice = panel[panel["date"] == latest_date].copy()
-    logger.info(f"Scoring {len(today_slice)} symbols for {latest_date.date()}")
-
-    model = PooledForestModel()
-    model.load(args.model_path)
-    scored = model.predict_scores(today_slice)
-    scored = scored.merge(today_slice[["symbol", "close"]], on="symbol", how="left")
-
-    target_weights = build_target_weights(scored, top_pct=args.top_pct)
-    scaled_weights = {sym: w * args.capital_fraction for sym, w in target_weights.items()}
-    prices = dict(zip(scored["symbol"], scored["close"]))
-
     broker_equity = broker.get_equity()
     risk_manager = RiskManager(
         max_position_size=args.max_position_pct,
@@ -227,15 +242,69 @@ def main():
             EQUITY_LOG,
             {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
-                "signal_date": str(latest_date.date()),
+                "signal_date": "",
                 "equity": broker_equity,
                 "cash": broker.get_cash(),
                 "n_long": 0,
                 "n_short": 0,
                 "mode": "HALTED",
+                "action": "halt",
             },
         )
         sys.exit(1)
+
+    if args.rebalance_every > 1 and not args.force_rebalance:
+        last_signal = last_rebalance_signal_date(EQUITY_LOG, mode)
+        if last_signal is not None:
+            today = datetime.now().date()
+            elapsed = broker.count_sessions_between(last_signal, today)
+            if elapsed < args.rebalance_every:
+                positions = broker.get_positions()
+                n_long = sum(1 for q in positions.values() if q > 0)
+                n_short = sum(1 for q in positions.values() if q < 0)
+                append_log(
+                    EQUITY_LOG,
+                    {
+                        "timestamp": datetime.now().isoformat(timespec="seconds"),
+                        "signal_date": str(last_signal),
+                        "equity": broker_equity,
+                        "cash": broker.get_cash(),
+                        "n_long": n_long,
+                        "n_short": n_short,
+                        "mode": mode,
+                        "action": "hold",
+                    },
+                )
+                logger.info(
+                    f"Equity: ${broker_equity:,.2f} | holding {n_long} longs | "
+                    f"{elapsed}/{args.rebalance_every} bars since the {last_signal} "
+                    f"rebalance — no trades today | mode={mode}"
+                )
+                return
+
+    if not args.skip_refresh:
+        refresh_data(symbols, store, args.timeframe, args.lookback_days)
+
+    panel = build_panel(symbols, store, timeframe=args.timeframe, min_history=70)
+    latest_date = panel["date"].max()
+    stale_days = (pd.Timestamp(datetime.now().date()) - latest_date.tz_localize(None).normalize()).days
+    if stale_days > 5:
+        logger.error(
+            f"Latest bar is {latest_date.date()} ({stale_days} days old) — the data "
+            "refresh likely failed. Not trading on stale prices."
+        )
+        sys.exit(1)
+    today_slice = panel[panel["date"] == latest_date].copy()
+    logger.info(f"Scoring {len(today_slice)} symbols for {latest_date.date()}")
+
+    model = PooledForestModel()
+    model.load(args.model_path)
+    scored = model.predict_scores(today_slice)
+    scored = scored.merge(today_slice[["symbol", "close"]], on="symbol", how="left")
+
+    target_weights = build_target_weights(scored, top_pct=args.top_pct)
+    scaled_weights = {sym: w * args.capital_fraction for sym, w in target_weights.items()}
+    prices = dict(zip(scored["symbol"], scored["close"]))
 
     orders = broker.submit_target_weights(
         scaled_weights,
@@ -259,6 +328,7 @@ def main():
             "n_long": n_long,
             "n_short": n_short,
             "mode": mode,
+            "action": "rebalance",
         },
     )
     for order in orders:

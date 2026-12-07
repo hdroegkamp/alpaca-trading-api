@@ -8,12 +8,13 @@ rebalance.
 """
 
 import os
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 try:
     from alpaca.trading.client import TradingClient
     from alpaca.trading.enums import OrderSide, PositionSide, TimeInForce
-    from alpaca.trading.requests import MarketOrderRequest
+    from alpaca.trading.requests import GetCalendarRequest, MarketOrderRequest
 except ImportError as e:
     raise ImportError(f"alpaca-py not installed. Run: pip install alpaca-py ({e})")
 
@@ -88,6 +89,19 @@ class AlpacaBroker:
     def is_market_open(self) -> bool:
         """Whether the market is open right now."""
         return bool(self.client.get_clock().is_open)
+
+    def count_sessions_between(self, start: date, end: date) -> int:
+        """Number of trading sessions strictly after ``start`` and strictly before ``end``.
+
+        With ``start`` = the last rebalance's signal date (a completed bar) and
+        ``end`` = today, this is how many new daily bars have closed since.
+        """
+        if (end - start).days < 2:
+            return 0
+        sessions = self.client.get_calendar(
+            GetCalendarRequest(start=start + timedelta(days=1), end=end - timedelta(days=1))
+        )
+        return sum(1 for s in sessions if start < _session_date(s) < end)
 
     def submit_target_weights(
         self,
@@ -212,6 +226,12 @@ class AlpacaBroker:
                 results.append(_row(symbol, side.value, qty, "error", str(e)))
 
         return results
+
+
+def _session_date(session: Any) -> date:
+    """A calendar entry's date (alpaca-py versions differ: date or datetime)."""
+    d = session.date
+    return d.date() if isinstance(d, datetime) else d
 
 
 def _row(symbol: str, side: Optional[str], qty: int, status: str, detail: str) -> Dict[str, Any]:

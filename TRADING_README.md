@@ -378,6 +378,33 @@ running, rather than iterating until something clears the gate:
 .\.venv\Scripts\python.exe scripts\run_live_rebalance.py --universe starter --live
 ```
 
+`--rebalance-every N` makes a run trade only once N daily bars have closed since the last
+rebalance in the same mode. Other runs still check the circuit breaker and log an equity row
+with `action=hold`, so a daily schedule marks the book every day but trades once every N days.
+`--force-rebalance` overrides the check.
+
+### Current paper run (started 2026-12-07)
+
+The pooled RF, the research "primary" config: 21-day label, rebalance every 21 trading days,
+on `liquid_top200_2016`, top 20% long-only, 50% of equity. The method **failed** its
+walk-forward gate (net IR 0.28 against a 0.5 bar, in `evaluate_walk_forward.py`, before the
+2025-05-01 hold-out). So this run is a forward shakedown, not a certified edge. The model was
+trained ungated, because running the gates would have backtested the untouched hold-out:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\train_pooled_model.py --universe universes\liquid_top200_2016.txt --forward-periods 21 --skip-gates --force
+.\.venv\Scripts\python.exe scripts\run_live_rebalance.py --universe universes\liquid_top200_2016.txt --rebalance-every 21 --live
+```
+
+**Keep the model frozen** for the whole run (don't retrain), so the forward record belongs to one
+fixed artifact. First rebalance: signal date 2026-12-04, 39 names, all filled. Pre-run logs and
+the old July starter model are in `data/live/archive_pre_2026-12-07/`.
+
+Evaluate the run against the equal-weight universe over the same dates, scaled to the invested
+fraction. Expect it to say little for a long time. At an IR of about 0.3, telling skill from
+luck takes decades, so a few months can only catch an operational fault or a badly broken
+model.
+
 Do this manually the first several times and watch the output before automating anything —
 that burn-in period is the point. `--capital-fraction` (default 0.5) caps how much of account
 equity gets deployed; `--max-position-pct` (default 0.2) feeds `RiskManager` as a per-position
@@ -424,6 +451,11 @@ schtasks /create /tn "AlpacaLiveRebalance" /tr "C:\Users\hdroe\OneDrive\Document
 ```
 
 Remove it later with `schtasks /delete /tn "AlpacaLiveRebalance" /f`.
+
+The wrapper runs the current paper run's command (see above). The task is "Interactive only":
+it fires only while you're logged in with the PC awake. A missed day just skips one equity
+mark. A missed rebalance day is caught by the next run, since the cadence counts bars and not
+runs.
 
 ### Weekly performance review (optional)
 

@@ -6,6 +6,7 @@ against a ``MagicMock`` standing in for ``alpaca.trading.client.TradingClient``
 """
 
 import sys
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -51,6 +52,34 @@ class TestAccountState:
     def test_is_market_open(self):
         broker, _ = _make_broker(is_open=False)
         assert broker.is_market_open() is False
+
+
+class TestCountSessionsBetween:
+    def test_counts_sessions_strictly_between(self):
+        broker, client = _make_broker()
+        # Fri 2026-12-04 signal, today Wed 2026-12-09: Mon 7 and Tue 8 closed since.
+        client.get_calendar.return_value = [
+            SimpleNamespace(date=date(2026, 12, 7)),
+            SimpleNamespace(date=datetime(2026, 12, 8)),
+        ]
+        assert broker.count_sessions_between(date(2026, 12, 4), date(2026, 12, 9)) == 2
+        request = client.get_calendar.call_args.args[0]
+        assert request.start == date(2026, 12, 5)
+        assert request.end == date(2026, 12, 8)
+
+    def test_ignores_sessions_outside_the_open_interval(self):
+        broker, client = _make_broker()
+        client.get_calendar.return_value = [
+            SimpleNamespace(date=date(2026, 12, 4)),
+            SimpleNamespace(date=date(2026, 12, 7)),
+            SimpleNamespace(date=date(2026, 12, 9)),
+        ]
+        assert broker.count_sessions_between(date(2026, 12, 4), date(2026, 12, 9)) == 1
+
+    def test_adjacent_days_need_no_api_call(self):
+        broker, client = _make_broker()
+        assert broker.count_sessions_between(date(2026, 12, 7), date(2026, 12, 8)) == 0
+        client.get_calendar.assert_not_called()
 
 
 class TestSubmitTargetWeights:

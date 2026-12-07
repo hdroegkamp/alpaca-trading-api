@@ -17,6 +17,10 @@ information ratio (IR — Sharpe of the book's return over that benchmark) is
 the number that measures stock-picking skill. A long-only book's own Sharpe
 is mostly the market's.
 
+Everything on or after --holdout-start is excluded, including the last
+--forward-periods dates before it (their labels would reach into it), so
+method comparisons here never touch the untouched hold-out.
+
 Reports:
   - per-fold net IR, net/gross Sharpe, benchmark Sharpe, return, max drawdown
   - stitched out-of-sample IR and Sharpe, net of --commission and of
@@ -97,6 +101,11 @@ def main():
     parser.add_argument("--universe", default="starter")
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--timeframe", default="1Day")
+    parser.add_argument(
+        "--holdout-start",
+        default="2025-05-01",
+        help="First date of the untouched hold-out, excluded here (default 2025-05-01)",
+    )
     parser.add_argument("--min-history", type=int, default=70)
     parser.add_argument("--n-splits", type=int, default=10)
     parser.add_argument(
@@ -145,6 +154,12 @@ def main():
         forward_periods=args.forward_periods,
         min_history=args.min_history,
     )
+    # Drop the hold-out, and the last forward_periods dates before it, whose
+    # forward returns were computed from hold-out closes.
+    holdout = pd.Timestamp(args.holdout_start, tz=panel["date"].dt.tz)
+    pre_dates = np.sort(panel.loc[panel["date"] < holdout, "date"].unique())
+    keep = pre_dates[: len(pre_dates) - args.forward_periods]
+    panel = panel[panel["date"].isin(keep)].reset_index(drop=True)
     labeled = add_cross_sectional_labels(
         panel, top_quantile=args.top_pct, bottom_quantile=args.bottom_pct
     )
@@ -152,7 +167,8 @@ def main():
     print(
         f"Universe '{args.universe}': {panel['symbol'].nunique()} symbols, "
         f"{panel['date'].nunique()} dates, {panel['date'].min().date()} -> "
-        f"{panel['date'].max().date()} | label horizon {args.forward_periods}d, "
+        f"{panel['date'].max().date()} (hold-out from {holdout.date()} excluded) | "
+        f"label horizon {args.forward_periods}d, "
         f"rebalance every {args.rebalance_every}d"
     )
 
