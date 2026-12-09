@@ -179,18 +179,19 @@ print(store.list_symbols())
 
 ## Roadmap
 
-### Current (Phase 1 - Research)
+### Phase 1 - Research tooling
 - [x] Vectorized backtesting
 - [x] Basic strategies (MA crossover, mean reversion)
-- [x] Data download and storage
+- [x] Data download and storage (split/dividend-adjusted, with quality checks)
 - [x] Performance metrics
 - [x] Unit tests
 
 ### Phase 2 - Realism
+- [x] Walk-forward analysis (`evaluate_walk_forward.py`, with the hold-out excluded)
+- [x] Benchmark-relative evaluation (information ratio vs the equal-weight universe)
+- ⬜ Slippage models (flat commission on turnover only)
 - ⬜ Event-driven backtest engine
-- ⬜ Slippage models
 - ⬜ Multiple timeframes
-- ⬜ Walk-forward analysis
 - ⬜ Parameter optimization
 
 ### Phase 3 - Production
@@ -198,14 +199,23 @@ print(store.list_symbols())
 - [x] Position tracking (`data/live/equity_log.csv`, `orders_log.csv`)
 - [x] Real-time monitoring (Live Performance dashboard page)
 - [x] Circuit breakers and risk checks (`RiskManager` reused per-order, market-open gate)
+- [x] Rebalance cadence (`--rebalance-every`) and a scheduled weekday run
+- [x] Paper-run scoring vs the benchmark (`evaluate_paper_run.py`)
 - ⬜ Alerting and notifications (a weekly Claude Code review agent summarizes
-  performance — see below — but no threshold-based alerting yet)
+  performance — see below — but no alert on a halt, a missed run or a failed order yet)
 
-### Phase 4 - Advanced
-- ⬜ Multi-asset portfolios
-- ⬜ ML-based strategies
-- ⬜ Feature engineering pipeline
+### Phase 4 - Strategy research
+- [x] Feature engineering pipeline (`src/trading/ml/feature_engineering.py`)
+- [x] ML-based strategy: pooled cross-sectional random forest, in a forward paper run
+  since 2026-12-07
+- [x] Literature signal screen (`signal_eda.py`): 18 signals, none cleared the bar
+- ⬜ **Find an edge.** The pooled RF failed its walk-forward gate (net IR 0.28 vs 0.5), and no
+  screened signal cleared t > 3. Next: signal families not yet tried, such as event-driven
+  ones (post-earnings drift; needs an earnings data source), slow factors (low volatility,
+  quality, value), or a less efficient universe. Test them on pre-2025-05-01 data first, and
+  spend the untouched hold-out only on a candidate that already clears there.
 - ⬜ Experiment tracking (MLflow)
+- ⬜ Multi-asset portfolios
 - ⬜ CI/CD for strategy deployment
 
 ## API Reference
@@ -429,6 +439,20 @@ pre-halt peak doesn't re-trip the breaker on the very next run.
 There is no automatic reset. If `scripts\run_live_rebalance.bat` ever exits non-zero, it appends
 an explicit `HALTED` marker to `logs\live_rebalance_task.log` so this isn't buried in scrollback.
 
+### Evaluate the paper run
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_paper_run.py
+```
+
+Read-only. Takes the account's daily closing equity and its fills from Alpaca, and fetches
+daily bars for the universe. It compares the book with the equal-weight universe scaled to the
+fraction invested at the previous close, since uninvested cash earns nothing on paper. It
+prints the book, benchmark and excess returns, tracking error, and the IR with its standard
+error, and writes one row per session to `data/live/paper_run_eval.csv`. It also checks the
+holdings rebuilt from fills against the account's positions, to catch a missed fill or a
+split. Scoring starts the session after the first rebalance.
+
 ### Track performance
 
 ```powershell
@@ -520,4 +544,4 @@ This software is for educational and research purposes only. Past performance do
 ---
 
 **Version**: 0.1.0  
-**Last Updated**: January 2026
+**Last Updated**: December 2026

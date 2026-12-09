@@ -219,7 +219,9 @@ def main():
         logger.info("Market is closed — skipping this run.")
         return
 
+    # Read together, before any order: the logged row is a pre-trade snapshot.
     broker_equity = broker.get_equity()
+    broker_cash = broker.get_cash()
     risk_manager = RiskManager(
         max_position_size=args.max_position_pct,
         max_daily_loss=args.max_daily_loss_pct,
@@ -244,7 +246,7 @@ def main():
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "signal_date": "",
                 "equity": broker_equity,
-                "cash": broker.get_cash(),
+                "cash": broker_cash,
                 "n_long": 0,
                 "n_short": 0,
                 "mode": "HALTED",
@@ -268,7 +270,7 @@ def main():
                         "timestamp": datetime.now().isoformat(timespec="seconds"),
                         "signal_date": str(last_signal),
                         "equity": broker_equity,
-                        "cash": broker.get_cash(),
+                        "cash": broker_cash,
                         "n_long": n_long,
                         "n_short": n_short,
                         "mode": mode,
@@ -324,7 +326,7 @@ def main():
             "timestamp": timestamp,
             "signal_date": str(latest_date.date()),
             "equity": broker_equity,
-            "cash": broker.get_cash(),
+            "cash": broker_cash,
             "n_long": n_long,
             "n_short": n_short,
             "mode": mode,

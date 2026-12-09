@@ -5,14 +5,14 @@ assembly, cross-sectional labeling, walk-forward validation, and the
 portfolio backtest.
 
 Usage:
-    python test_pooled_ml.py [N_SYMBOLS]
+    python scripts/smoke_pooled_ml.py [N_SYMBOLS]
 """
 
 import sys
 from pathlib import Path
 
 # Add project root to path
-project_root = Path(__file__).parent
+project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from src.trading.data.storage import DataStore
