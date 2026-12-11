@@ -35,6 +35,15 @@ Usage:
     python scripts/evaluate_walk_forward.py --universe starter
     python scripts/evaluate_walk_forward.py --universe universes/top30.txt
     python scripts/evaluate_walk_forward.py --universe starter --forward-periods 5 --rebalance-every 5
+    python scripts/evaluate_walk_forward.py --universe universes/liquid_top200_2016.txt \
+        --forward-periods 21 --rebalance-every 21 --label resid_volgroup --rank-features
+
+Label variants (--label), see src/trading/ml/risk_adjusted.py:
+  raw             rank the raw forward return (the production label)
+  resid_ivol      rank (forward return - beta x market forward return) / idiosyncratic vol
+  resid_volgroup  rank forward return - beta x market forward return within each
+                  trailing-volatility group, so volatility can't predict the label
+Every run also reports how volatility-neutral the scores and picks are.
 """
 
 import argparse
@@ -54,6 +63,13 @@ from src.trading.ml.cross_sectional_labels import add_cross_sectional_labels
 from src.trading.ml.feature_engineering import FeatureEngineering
 from src.trading.ml.panel import build_panel
 from src.trading.ml.promotion import walk_forward_backtest
+from src.trading.ml.risk_adjusted import add_risk_columns, rank_features_by_date
+
+LABELS = {
+    "raw": {"return_col": "forward_return"},
+    "resid_ivol": {"return_col": "label_resid_ivol"},
+    "resid_volgroup": {"return_col": "resid_forward_return", "group_col": "vol_group"},
+}
 
 
 class _RandomScorer:
@@ -129,6 +145,17 @@ def main():
         default=0.2,
         help="Fraction of each date labeled 0 (training labels only; no shorts)",
     )
+    parser.add_argument(
+        "--label", choices=sorted(LABELS), default="raw", help="Label variant (default raw)"
+    )
+    parser.add_argument(
+        "--rank-features",
+        action="store_true",
+        help="Percentile-rank every feature within its date before training and scoring",
+    )
+    parser.add_argument("--beta-window", type=int, default=252)
+    parser.add_argument("--vol-window", type=int, default=63)
+    parser.add_argument("--vol-groups", type=int, default=5)
     parser.add_argument("--commission", type=float, default=0.001)
     parser.add_argument(
         "--alt-commission",
@@ -160,16 +187,29 @@ def main():
     pre_dates = np.sort(panel.loc[panel["date"] < holdout, "date"].unique())
     keep = pre_dates[: len(pre_dates) - args.forward_periods]
     panel = panel[panel["date"].isin(keep)].reset_index(drop=True)
-    labeled = add_cross_sectional_labels(
-        panel, top_quantile=args.top_pct, bottom_quantile=args.bottom_pct
-    )
     feature_cols = FeatureEngineering.FEATURE_COLUMNS
+    panel = add_risk_columns(
+        panel,
+        forward_periods=args.forward_periods,
+        beta_window=args.beta_window,
+        vol_window=args.vol_window,
+        n_vol_groups=args.vol_groups,
+    )
+    if args.rank_features:
+        panel = rank_features_by_date(panel, feature_cols)
+    labeled = add_cross_sectional_labels(
+        panel, top_quantile=args.top_pct, bottom_quantile=args.bottom_pct, **LABELS[args.label]
+    )
     print(
         f"Universe '{args.universe}': {panel['symbol'].nunique()} symbols, "
         f"{panel['date'].nunique()} dates, {panel['date'].min().date()} -> "
         f"{panel['date'].max().date()} (hold-out from {holdout.date()} excluded) | "
         f"label horizon {args.forward_periods}d, "
         f"rebalance every {args.rebalance_every}d"
+    )
+    print(
+        f"Label '{args.label}', features {'ranked per date' if args.rank_features else 'raw'} | "
+        f"{len(labeled):,} labeled rows, {labeled['date'].nunique()} labeled dates"
     )
 
     wf = walk_forward_backtest(
@@ -239,6 +279,30 @@ def main():
     for feat in ["momentum_5d", "momentum_20d", "rsi", "volatility_20d"]:
         fic, ft = _rank_ic(scored, feat, args.forward_periods)
         print(f"  {feat:<18} mean IC {fic.mean():+.4f}  t-stat {ft:+.2f}")
+
+    resid_ic, resid_t = _rank_ic(
+        scored.drop(columns="forward_return").rename(columns={"resid_forward_return": "forward_return"}),
+        "score",
+        args.forward_periods,
+    )
+    print(f"  {'model vs residual':<18} mean IC {resid_ic.mean():+.4f}  t-stat {resid_t:+.2f}"
+          "  (forward return - beta x market)")
+
+    # --- Volatility neutrality --------------------------------------------
+    step_dates = np.sort(scored["date"].unique())[:: args.rebalance_every]
+    at_rebal = scored[scored["date"].isin(step_dates)].dropna(subset=["vol_pct"])
+    vol_corr = at_rebal.groupby("date").apply(
+        lambda g: g["score"].rank().corr(g["vol"].rank()), include_groups=False
+    )
+    picks = at_rebal.groupby("date", group_keys=False).apply(
+        lambda g: g.nlargest(max(1, round(len(g) * args.top_pct)), "score"), include_groups=False
+    )
+    print(f"\nVolatility neutrality (on {len(step_dates)} rebalance dates):")
+    print(f"  mean per-date Spearman(score, trailing vol) {vol_corr.mean():+.3f}")
+    print(f"  picks' mean trailing-vol percentile {picks['vol_pct'].mean():.0%} "
+          f"(universe 50%); share in top vol quintile {(picks['vol_pct'] > 0.8).mean():.0%} "
+          f"(neutral 20%); mean beta {picks['beta'].mean():.2f} vs universe "
+          f"{at_rebal['beta'].mean():.2f}")
 
     # --- Random-score null ----------------------------------------------
     if args.n_null > 0:

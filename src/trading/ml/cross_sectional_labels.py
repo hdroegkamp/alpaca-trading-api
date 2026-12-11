@@ -22,6 +22,7 @@ def add_cross_sectional_labels(
     drop_middle: bool = True,
     target_col: str = "target",
     min_symbols_per_date: int = 5,
+    group_col: Optional[str] = None,
 ) -> pd.DataFrame:
     """Label each date's cross-section by rank of ``return_col``.
 
@@ -42,7 +43,13 @@ def add_cross_sectional_labels(
         drop_middle: If True (default), rows outside both bands are dropped.
             If False, they are kept with ``target_col`` set to ``pd.NA``.
         target_col: Name for the created binary label column.
-        min_symbols_per_date: Minimum valid returns required to label a date.
+        min_symbols_per_date: Minimum valid returns required to label a date
+            (or, with ``group_col``, a date's group).
+        group_col: If given, rank within each (date, group) instead of each
+            date, so every group contributes its own top and bottom names.
+            Rows with a NaN group are never labeled. Use it to make a
+            characteristic such as a volatility group unable to predict the
+            label.
 
     Returns:
         Copy of ``panel`` with ``target_col`` (nullable ``Int64``, or plain
@@ -56,11 +63,14 @@ def add_cross_sectional_labels(
     if top_quantile + bottom_quantile > 1.0:
         raise ValueError("top_quantile + bottom_quantile must not exceed 1.0")
 
+    keys = [date_col] if group_col is None else [date_col, group_col]
     result = panel.copy()
-    valid_counts = result.groupby(date_col)[return_col].transform("count")
+    if group_col is not None:
+        result = result.dropna(subset=[group_col])
+    valid_counts = result.groupby(keys)[return_col].transform("count")
     result = result.loc[valid_counts >= min_symbols_per_date].copy()
 
-    grouped_return = result.groupby(date_col)[return_col]
+    grouped_return = result.groupby(keys)[return_col]
     result["cs_rank"] = grouped_return.rank(pct=True, method="first")
 
     group_size = grouped_return.transform("count")
