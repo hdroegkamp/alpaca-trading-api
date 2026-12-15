@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from src.trading.data import AlpacaDataFetcher, DataStore
+from src.trading.data import DEFAULT_ADJUSTMENT, AlpacaDataFetcher, DataStore
 from src.trading.utils.logging import setup_logger
 
 logger = setup_logger("download_data")
@@ -39,7 +39,7 @@ def main():
     parser.add_argument(
         "--data-dir",
         default="data",
-        help="Data storage directory (e.g., Z:\\market_data)",
+        help="Data storage directory",
     )
     parser.add_argument(
         "--organize",
@@ -76,7 +76,7 @@ def main():
                 )
 
                 # Save to storage
-                store.save(symbol, data, timeframe=args.timeframe)
+                store.save(symbol, data, timeframe=args.timeframe, adjustment=DEFAULT_ADJUSTMENT)
                 logger.info(f"✓ {symbol}: {len(data)} bars saved")
 
             except Exception as e:
@@ -107,3 +107,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

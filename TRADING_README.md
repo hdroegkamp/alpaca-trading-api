@@ -61,6 +61,10 @@ Data is saved in `data/` directory as compressed parquet files.
 .\.venv\Scripts\python.exe -m pytest tests/unit/test_strategy.py -v
 ```
 
+### 4. Live Paper Trading
+
+See the dedicated **Live Paper Trading** section below.
+
 ## Built-in Strategies
 
 ### Moving Average Crossover
@@ -160,8 +164,9 @@ For more realistic testing, an event-driven engine will be added:
 ## Data Storage
 
 Data is stored as compressed parquet files in `data/`:
-- Format: `{SYMBOL}_{TIMEFRAME}.parquet`
-- Example: `AAPL_1Day.parquet`
+- Format: `{TIMEFRAME}/{SYMBOL}.parquet`, with metadata in `.metadata/{SYMBOL}_{TIMEFRAME}.json`
+- Example: `1Day/AAPL.parquet`
+- Prices are split/dividend-adjusted (see **Keep the archive current** below)
 - Efficient columnar storage with compression
 - Fast read/write for large datasets
 
@@ -174,32 +179,45 @@ print(store.list_symbols())
 
 ## Roadmap
 
-### Current (Phase 1 - Research)
+### Phase 1 - Research tooling
 - [x] Vectorized backtesting
 - [x] Basic strategies (MA crossover, mean reversion)
-- [x] Data download and storage
+- [x] Data download and storage (split/dividend-adjusted, with quality checks)
 - [x] Performance metrics
 - [x] Unit tests
 
 ### Phase 2 - Realism
+- [x] Walk-forward analysis (`evaluate_walk_forward.py`, with the hold-out excluded)
+- [x] Benchmark-relative evaluation (beta-adjusted alpha vs the equal-weight universe)
+- ⬜ Slippage models (flat commission on turnover only)
 - ⬜ Event-driven backtest engine
-- ⬜ Slippage models
 - ⬜ Multiple timeframes
-- ⬜ Walk-forward analysis
 - ⬜ Parameter optimization
 
 ### Phase 3 - Production
-- ⬜ Live order execution adapter
-- ⬜ Position tracking
-- ⬜ Real-time monitoring
-- ⬜ Circuit breakers and risk checks
-- ⬜ Alerting and notifications
+- [x] Live order execution adapter (`src/trading/execution/broker.py`)
+- [x] Position tracking (`data/live/equity_log.csv`, `orders_log.csv`)
+- [x] Real-time monitoring (Live Performance dashboard page)
+- [x] Circuit breakers and risk checks (`RiskManager` reused per-order, market-open gate)
+- [x] Rebalance cadence (`--rebalance-every`) and a scheduled weekday run
+- [x] Paper-run scoring vs the benchmark (`evaluate_paper_run.py`)
+- ⬜ Alerting and notifications (a weekly Claude Code review agent summarizes
+  performance — see below — but no alert on a halt, a missed run or a failed order yet)
 
-### Phase 4 - Advanced
-- ⬜ Multi-asset portfolios
-- ⬜ ML-based strategies
-- ⬜ Feature engineering pipeline
+### Phase 4 - Strategy research
+- [x] Feature engineering pipeline (`src/trading/ml/feature_engineering.py`)
+- [x] ML-based strategy: pooled cross-sectional random forest, in a forward paper run
+  since 2026-12-07
+- [x] Literature signal screen (`signal_eda.py`): 18 signals, none cleared the bar
+- ⬜ **Find an edge.** The pooled RF failed its walk-forward gate: its net IR of 0.38 came
+  from a beta of 1.2 in a rising market, and its beta-adjusted alpha is indistinguishable
+  from zero (`docs/research_log.md`, 2026-12-11 and 2026-12-14). Volatility-neutral labels
+  didn't reveal an edge either, and no screened signal cleared t > 3. Next: signal families not yet tried, such as event-driven
+  ones (post-earnings drift; needs an earnings data source), slow factors (low volatility,
+  quality, value), or a less efficient universe. Test them on pre-2025-05-01 data first, and
+  spend the untouched hold-out only on a candidate that already clears there.
 - ⬜ Experiment tracking (MLflow)
+- ⬜ Multi-asset portfolios
 - ⬜ CI/CD for strategy deployment
 
 ## API Reference
@@ -279,6 +297,215 @@ allowed, reason = risk_mgr.check_position_size(
 )
 ```
 
+## Live Paper Trading
+
+Turns the pooled cross-sectional model into a real (paper-account) **long-only** book via
+`src/trading/execution/`: the top `--top-pct` (default 20%) of the universe by model score,
+equal weight. `AlpacaBroker` rejects any negative target weight
+(`rejected_short_not_allowed`), so no run can open a short. Nothing here is auto-scheduled —
+you decide when it runs.
+
+A long-only book mostly moves with the market, so every backtest also reports an
+**equal-weight benchmark** of the whole universe. The book's daily return is regressed on the
+benchmark's: the intercept is its **beta-adjusted alpha**, and the alpha's **t-stat** is what
+the gates below measure. A raw Sharpe would pass any long book in a bull market, and even the
+**information ratio** (IR, the Sharpe of book minus benchmark, still reported) passes a book
+that just holds higher-beta stocks than the universe while the market rises.
+
+### One-time setup
+
+```powershell
+copy .env.example .env
+# then fill in APCA_API_KEY_ID / APCA_API_SECRET_KEY from
+# https://app.alpaca.markets/paper/dashboard/overview
+.\.venv\Scripts\python.exe scripts\check_alpaca.py   # confirms connectivity
+```
+
+### Keep the archive current (before every retrain)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\update_archive.py
+.\.venv\Scripts\python.exe scripts\check_data_quality.py
+```
+
+All bars are stored **split- and dividend-adjusted** (`adjustment="all"`, recorded in each
+file's `data/.metadata/*.json`). Raw bars turn every split into a fake one-day crash — NVDA's
+10:1 split reads as −90% — which corrupts returns, features and labels.
+
+An adjusted history is rewritten whenever a split or dividend happens, so plain appending is
+unsafe. `update_archive.py` re-fetches a week of overlap with each update: if the overlapping
+closes still match it appends; if not (or the file isn't adjusted yet) it re-downloads that
+symbol's full history. Re-running after an interruption resumes where it stopped.
+
+`check_data_quality.py` exits non-zero if any symbol is unadjusted and lists one-day moves
+above 50% (genuine events or bad prints — worth a look either way). `train_pooled_model.py`
+refuses unadjusted data unless `--force`; `evaluate_walk_forward.py` warns.
+
+### Train a model
+
+```powershell
+.\.venv\Scripts\python.exe scripts\train_pooled_model.py --universe starter
+```
+
+Trains against the full `data/` archive and saves to `data/live/pooled_model_*.pkl`. Re-run
+this periodically (e.g. weekly) — the daily rebalance below only loads and scores, it never
+retrains.
+
+Before saving, two gates must pass (both backtest with `PortfolioBacktest`, net of
+`--commission`, default 0.001):
+
+1. **Method gate (walk-forward).** Trains `--wf-splits` (default 10) expanding-window fold
+   models and stitches their out-of-sample books into one long out-of-sample curve. Its
+   alpha t-stat must clear `--wf-min-alpha-t` (default 2.0; over ~8 years that is a
+   beta-adjusted IR of about 0.7). This is the gate that certifies an edge.
+2. **Artifact gate (holdout).** Holds out the most recent `--holdout-days` (default 60)
+   dates, trains a candidate with the production hyperparameters on the rest, and requires
+   holdout alpha t-stat > `--min-alpha-t` (default 0.0, i.e. positive alpha). This only
+   catches an obviously broken retrain; 60 days cannot tell skill from luck.
+
+If either fails, the model is **not saved** and the command exits non-zero; override with
+`--force` if you've reviewed why and want to save anyway. Both gates' metrics are stashed in
+the saved `_metadata.pkl` alongside the scaler/feature columns.
+
+Both gates train on the labeled panel but backtest on the **full** panel (every symbol, every
+date). The labeled panel drops each date's middle band *by forward return*, so backtesting on
+it picks the book from hindsight winners/losers — see `src/trading/ml/promotion.py`.
+
+To compare method changes (universe, label horizon, rebalance cadence) without touching the
+live model, use the read-only evaluation script — fix the configurations and pass bar before
+running, rather than iterating until something clears the gate:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_walk_forward.py --universe starter
+.\.venv\Scripts\python.exe scripts\evaluate_walk_forward.py --universe universes\top30.txt --forward-periods 5 --rebalance-every 5
+```
+
+### Dry run (default — computes and logs intended trades, submits nothing)
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_live_rebalance.py --universe starter
+```
+
+### Go live
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_live_rebalance.py --universe starter --live
+```
+
+`--rebalance-every N` makes a run trade only once N daily bars have closed since the last
+rebalance in the same mode. Other runs still check the circuit breaker and log an equity row
+with `action=hold`, so a daily schedule marks the book every day but trades once every N days.
+`--force-rebalance` overrides the check.
+
+### Current paper run (started 2026-12-07)
+
+The pooled RF, the research "primary" config: 21-day label, rebalance every 21 trading days,
+on `liquid_top200_2016`, top 20% long-only, 50% of equity. The method **failed** its
+walk-forward gate (in `evaluate_walk_forward.py`, before the 2025-05-01 hold-out): its net IR
+of 0.38 came from a beta of 1.2, and its beta-adjusted alpha is not significant. So this run is a forward shakedown, not a certified edge. The model was
+trained ungated, because running the gates would have backtested the untouched hold-out:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\train_pooled_model.py --universe universes\liquid_top200_2016.txt --forward-periods 21 --skip-gates --force
+.\.venv\Scripts\python.exe scripts\run_live_rebalance.py --universe universes\liquid_top200_2016.txt --rebalance-every 21 --live
+```
+
+**Keep the model frozen** for the whole run (don't retrain), so the forward record belongs to one
+fixed artifact. First rebalance: signal date 2026-12-04, 39 names, all filled. Pre-run logs and
+the old July starter model are in `data/live/archive_pre_2026-12-07/`.
+
+Evaluate the run against the equal-weight universe over the same dates, scaled to the invested
+fraction. Expect it to say little for a long time. With no significant alpha in research, a
+few months can only catch an operational fault or a badly broken model. Expect the book to
+move with the market, at a beta of about 1.2 times the invested fraction.
+
+Do this manually the first several times and watch the output before automating anything —
+that burn-in period is the point. `--capital-fraction` (default 0.5) caps how much of account
+equity gets deployed; `--max-position-pct` (default 0.2) feeds `RiskManager` as a per-position
+cap; both are worth sanity-checking on early runs.
+
+### Circuit breaker (daily loss / drawdown)
+
+Every run checks today's equity against `--max-daily-loss-pct` (default 0.02, i.e. 2%) and
+`--max-drawdown-pct` (default 0.10, i.e. 10% from peak equity, read from `data/live/equity_log.csv`).
+If either is breached, the run halts **before submitting any orders**, logs the reason, appends
+a `mode=HALTED` row to `equity_log.csv`, exits non-zero, and — critically — persists the trip to
+`data/live/circuit_breaker.json` so **every subsequent run** (including scheduled ones) also halts
+immediately, without doing any scoring or trading, until a human reviews what happened and runs:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_live_rebalance.py --reset-circuit-breaker
+```
+
+After a reset, drawdown is measured from the peak equity logged *since that reset*, so the
+pre-halt peak doesn't re-trip the breaker on the very next run.
+
+There is no automatic reset. If `scripts\run_live_rebalance.bat` ever exits non-zero, it appends
+an explicit `HALTED` marker to `logs\live_rebalance_task.log` so this isn't buried in scrollback.
+
+### Evaluate the paper run
+
+```powershell
+.\.venv\Scripts\python.exe scripts\evaluate_paper_run.py
+```
+
+Read-only. Takes the account's daily closing equity and its fills from Alpaca, and fetches
+daily bars for the universe. It compares the book with the equal-weight universe scaled to the
+fraction invested at the previous close, since uninvested cash earns nothing on paper. It
+prints the book, benchmark and excess returns, tracking error and IR, then the headline: the
+book's daily return regressed on the universe's, giving beta, annualized alpha and the
+alpha's t-stat. It writes one row per session to `data/live/paper_run_eval.csv`. It also checks the
+holdings rebuilt from fills against the account's positions, to catch a missed fill or a
+split. Scoring starts the session after the first rebalance.
+
+### Track performance
+
+```powershell
+streamlit run streamlit_apps\main.py
+```
+
+Open the **Live Performance** page — reads `data/live/equity_log.csv` and `orders_log.csv`
+(both git-ignored, same as the rest of `data/`), which every run appends to regardless of
+dry-run or `--live`.
+
+### Automate the daily run (only once you're comfortable with manual runs)
+
+`scripts/run_live_rebalance.bat` wraps the `--live` command with the right working directory
+and redirects output to `logs\live_rebalance_task.log`. Register it with Windows Task
+Scheduler to run each weekday shortly after market open (adjust `/st` for your machine's local
+time relative to 9:30 AM ET):
+
+```powershell
+schtasks /create /tn "AlpacaLiveRebalance" /tr "C:\Users\hdroe\OneDrive\Documents\Coursera\alpaca-trading-api\scripts\run_live_rebalance.bat" /sc WEEKLY /d MON,TUE,WED,THU,FRI /st 09:35
+```
+
+Remove it later with `schtasks /delete /tn "AlpacaLiveRebalance" /f`.
+
+The wrapper runs the current paper run's command (see above). The task is "Interactive only":
+it fires only while you're logged in with the PC awake. A missed day just skips one equity
+mark. A missed rebalance day is caught by the next run, since the cadence counts bars and not
+runs.
+
+### Weekly performance review (optional)
+
+`scripts/weekly_review.bat` runs a read-only, headless Claude Code prompt over the two log
+files and appends a plain-English summary to `logs\weekly_review.log` — evaluation, not
+execution, so it's kept on its own schedule separate from the daily rebalance. Unlike the
+rest of this section, this path isn't exercised by the standalone Claude Code CLI in this
+environment (only the VSCode extension is), so treat the exact flags as documented-but-not-
+tested here and verify against `claude --help` on your machine:
+
+```powershell
+npm install -g @anthropic-ai/claude-code   # one-time
+claude setup-token                          # one-time; makes unattended runs possible
+```
+
+Then register a second scheduled task, e.g. weekly on Monday morning:
+
+```powershell
+schtasks /create /tn "AlpacaWeeklyReview" /tr "C:\Users\hdroe\OneDrive\Documents\Coursera\alpaca-trading-api\scripts\weekly_review.bat" /sc WEEKLY /d MON /st 08:00
+```
+
 ## Debugging and Logging
 
 Logs are output to console by default. Configure logging:
@@ -322,4 +549,4 @@ This software is for educational and research purposes only. Past performance do
 ---
 
 **Version**: 0.1.0  
-**Last Updated**: January 2026
+**Last Updated**: December 2026
