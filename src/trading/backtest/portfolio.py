@@ -10,9 +10,11 @@ a single portfolio equity curve.
 Long-only (``bottom_pct=0``, the default) books carry market beta, so their
 raw Sharpe mostly measures the market. Results therefore also carry an
 equal-weight benchmark of every scored symbol (``benchmark_return``) and the
-book's return over it (``active_return``); the summary's
-``information_ratio`` — the Sharpe of ``active_return`` — is what measures
-stock-picking skill.
+book's return over it (``active_return``). The summary's
+``information_ratio`` (the Sharpe of ``active_return``) still rewards a book
+that simply has more beta than the benchmark in a rising market, so it also
+regresses the book on the benchmark: ``alpha`` (the intercept) and its
+``alpha_tstat`` are what measure stock-picking skill.
 
 Known limitations (documented here, not fixed):
 - Survivorship bias: the panel's universe reflects symbols with data
@@ -247,8 +249,11 @@ class PortfolioBacktest:
 
         Returns:
             Dict from ``PerformanceMetrics.calculate_all``, plus
-            ``benchmark_sharpe``, ``benchmark_total_return`` and
-            ``information_ratio`` (annualized Sharpe of ``active_return``).
+            ``benchmark_sharpe``, ``benchmark_total_return``,
+            ``information_ratio`` (annualized Sharpe of ``active_return``),
+            and the regression of the book on the benchmark from
+            ``PerformanceMetrics.alpha_beta``: ``alpha``, ``beta``,
+            ``alpha_tstat``, ``residual_volatility``, ``appraisal_ratio``.
 
         Raises:
             ValueError: If :meth:`run` hasn't been called yet.
@@ -263,5 +268,8 @@ class PortfolioBacktest:
         summary["benchmark_total_return"] = float((1 + bench).prod() - 1)
         summary["information_ratio"] = PerformanceMetrics.sharpe_ratio(
             self.results["active_return"]
+        )
+        summary.update(
+            PerformanceMetrics.alpha_beta(self.results["portfolio_return"], bench)
         )
         return summary

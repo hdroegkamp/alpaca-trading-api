@@ -88,8 +88,11 @@ class TestEvaluatePaperRun:
         held = pd.DataFrame(
             {s: 0.25 * equity / closes[s] for s in ["AAA", "BBB"]}, index=D
         )
-        daily, _ = evaluate_paper_run(equity, closes, held, ["AAA", "BBB"], D[0])
+        daily, s = evaluate_paper_run(equity, closes, held, ["AAA", "BBB"], D[0])
         assert daily["excess"].abs().max() < 1e-12
+        # The regression sees the half-invested book as beta 0.5, no alpha.
+        assert s["beta"] == pytest.approx(0.5)
+        assert s["alpha"] == pytest.approx(0.0, abs=1e-9)
 
     def test_ignores_dates_before_start_and_missing_benchmark_names(self):
         equity, closes, shares = self._setup()

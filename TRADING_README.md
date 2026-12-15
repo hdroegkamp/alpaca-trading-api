@@ -188,7 +188,7 @@ print(store.list_symbols())
 
 ### Phase 2 - Realism
 - [x] Walk-forward analysis (`evaluate_walk_forward.py`, with the hold-out excluded)
-- [x] Benchmark-relative evaluation (information ratio vs the equal-weight universe)
+- [x] Benchmark-relative evaluation (beta-adjusted alpha vs the equal-weight universe)
 - ⬜ Slippage models (flat commission on turnover only)
 - ⬜ Event-driven backtest engine
 - ⬜ Multiple timeframes
@@ -209,8 +209,10 @@ print(store.list_symbols())
 - [x] ML-based strategy: pooled cross-sectional random forest, in a forward paper run
   since 2026-12-07
 - [x] Literature signal screen (`signal_eda.py`): 18 signals, none cleared the bar
-- ⬜ **Find an edge.** The pooled RF failed its walk-forward gate (net IR 0.28 vs 0.5), and no
-  screened signal cleared t > 3. Next: signal families not yet tried, such as event-driven
+- ⬜ **Find an edge.** The pooled RF failed its walk-forward gate: its net IR of 0.38 came
+  from a beta of 1.2 in a rising market, and its beta-adjusted alpha is indistinguishable
+  from zero (`docs/research_log.md`, 2026-12-11 and 2026-12-14). Volatility-neutral labels
+  didn't reveal an edge either, and no screened signal cleared t > 3. Next: signal families not yet tried, such as event-driven
   ones (post-earnings drift; needs an earnings data source), slow factors (low volatility,
   quality, value), or a less efficient universe. Test them on pre-2025-05-01 data first, and
   spend the untouched hold-out only on a candidate that already clears there.
@@ -304,9 +306,11 @@ equal weight. `AlpacaBroker` rejects any negative target weight
 you decide when it runs.
 
 A long-only book mostly moves with the market, so every backtest also reports an
-**equal-weight benchmark** of the whole universe and the book's **information ratio** (IR —
-the Sharpe of its return over that benchmark). IR is what the gates below measure; a raw
-Sharpe would pass any long book in a bull market.
+**equal-weight benchmark** of the whole universe. The book's daily return is regressed on the
+benchmark's: the intercept is its **beta-adjusted alpha**, and the alpha's **t-stat** is what
+the gates below measure. A raw Sharpe would pass any long book in a bull market, and even the
+**information ratio** (IR, the Sharpe of book minus benchmark, still reported) passes a book
+that just holds higher-beta stocks than the universe while the market rises.
 
 ### One-time setup
 
@@ -351,13 +355,13 @@ Before saving, two gates must pass (both backtest with `PortfolioBacktest`, net 
 `--commission`, default 0.001):
 
 1. **Method gate (walk-forward).** Trains `--wf-splits` (default 10) expanding-window fold
-   models and stitches their out-of-sample books into one ~10-year curve. Its IR must
-   clear `--wf-min-sharpe` (default 0.5). This is the gate that certifies an edge — over
-   ~2,400 OOS days the IR's standard error is ~0.3.
+   models and stitches their out-of-sample books into one long out-of-sample curve. Its
+   alpha t-stat must clear `--wf-min-alpha-t` (default 2.0; over ~8 years that is a
+   beta-adjusted IR of about 0.7). This is the gate that certifies an edge.
 2. **Artifact gate (holdout).** Holds out the most recent `--holdout-days` (default 60)
    dates, trains a candidate with the production hyperparameters on the rest, and requires
-   holdout IR > `--min-sharpe` (default 0.0). This only catches an obviously broken
-   retrain — a 60-day IR has a standard error of ~2, so it cannot tell skill from luck.
+   holdout alpha t-stat > `--min-alpha-t` (default 0.0, i.e. positive alpha). This only
+   catches an obviously broken retrain; 60 days cannot tell skill from luck.
 
 If either fails, the model is **not saved** and the command exits non-zero; override with
 `--force` if you've reviewed why and want to save anyway. Both gates' metrics are stashed in
@@ -397,8 +401,8 @@ with `action=hold`, so a daily schedule marks the book every day but trades once
 
 The pooled RF, the research "primary" config: 21-day label, rebalance every 21 trading days,
 on `liquid_top200_2016`, top 20% long-only, 50% of equity. The method **failed** its
-walk-forward gate (net IR 0.28 against a 0.5 bar, in `evaluate_walk_forward.py`, before the
-2025-05-01 hold-out). So this run is a forward shakedown, not a certified edge. The model was
+walk-forward gate (in `evaluate_walk_forward.py`, before the 2025-05-01 hold-out): its net IR
+of 0.38 came from a beta of 1.2, and its beta-adjusted alpha is not significant. So this run is a forward shakedown, not a certified edge. The model was
 trained ungated, because running the gates would have backtested the untouched hold-out:
 
 ```powershell
@@ -411,9 +415,9 @@ fixed artifact. First rebalance: signal date 2026-12-04, 39 names, all filled. P
 the old July starter model are in `data/live/archive_pre_2026-12-07/`.
 
 Evaluate the run against the equal-weight universe over the same dates, scaled to the invested
-fraction. Expect it to say little for a long time. At an IR of about 0.3, telling skill from
-luck takes decades, so a few months can only catch an operational fault or a badly broken
-model.
+fraction. Expect it to say little for a long time. With no significant alpha in research, a
+few months can only catch an operational fault or a badly broken model. Expect the book to
+move with the market, at a beta of about 1.2 times the invested fraction.
 
 Do this manually the first several times and watch the output before automating anything —
 that burn-in period is the point. `--capital-fraction` (default 0.5) caps how much of account
@@ -448,8 +452,9 @@ an explicit `HALTED` marker to `logs\live_rebalance_task.log` so this isn't buri
 Read-only. Takes the account's daily closing equity and its fills from Alpaca, and fetches
 daily bars for the universe. It compares the book with the equal-weight universe scaled to the
 fraction invested at the previous close, since uninvested cash earns nothing on paper. It
-prints the book, benchmark and excess returns, tracking error, and the IR with its standard
-error, and writes one row per session to `data/live/paper_run_eval.csv`. It also checks the
+prints the book, benchmark and excess returns, tracking error and IR, then the headline: the
+book's daily return regressed on the universe's, giving beta, annualized alpha and the
+alpha's t-stat. It writes one row per session to `data/live/paper_run_eval.csv`. It also checks the
 holdings rebuilt from fills against the account's positions, to catch a missed fill or a
 split. Scoring starts the session after the first rebalance.
 

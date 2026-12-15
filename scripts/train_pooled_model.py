@@ -91,12 +91,12 @@ def main():
         "to validate the exact artifact before it's saved (default 60)",
     )
     parser.add_argument(
-        "--min-sharpe",
+        "--min-alpha-t",
         type=float,
         default=0.0,
-        help="Promotion bar: the holdout backtest's information ratio (vs the "
-        "equal-weight universe) must exceed this or the model is not saved "
-        "(default 0.0 — must beat the universe out-of-sample)",
+        help="Promotion bar: the t-stat of the holdout backtest's beta-adjusted alpha "
+        "(vs the equal-weight universe) must exceed this or the model is not saved "
+        "(default 0.0 — positive alpha out-of-sample)",
     )
     parser.add_argument(
         "--wf-splits",
@@ -105,12 +105,12 @@ def main():
         help="Expanding-window folds for the walk-forward method gate (default 10)",
     )
     parser.add_argument(
-        "--wf-min-sharpe",
+        "--wf-min-alpha-t",
         type=float,
-        default=0.5,
-        help="Method gate: stitched walk-forward out-of-sample information ratio "
-        "(long-only book vs the equal-weight universe), net of --commission, must "
-        "exceed this (default 0.5)",
+        default=2.0,
+        help="Method gate: t-stat of the stitched walk-forward out-of-sample alpha "
+        "(long-only book regressed on the equal-weight universe), net of "
+        "--commission, must exceed this (default 2.0)",
     )
     parser.add_argument(
         "--commission",
@@ -194,15 +194,18 @@ def main():
             embargo_periods=args.forward_periods,
             top_pct=args.top_quantile,
             commission=args.commission,
-            min_sharpe=args.wf_min_sharpe,
+            min_sharpe=args.wf_min_alpha_t,
         )
-        wf_sharpe = wf_gate["summary"]["sharpe_ratio"]
-        wf_ir = wf_gate["value"]
+        wf_summary = wf_gate["summary"]
+        wf_t = wf_gate["value"]
         logger.info(
             f"Walk-forward method gate ({args.wf_splits} folds, {wf_gate['n_days']} OOS dates): "
-            f"information_ratio={wf_ir:.3f} (bar: >{args.wf_min_sharpe}), sharpe={wf_sharpe:.3f} "
-            f"vs benchmark {wf_gate['summary']['benchmark_sharpe']:.3f}, "
-            f"max_drawdown={wf_gate['summary']['max_drawdown']:.3%}"
+            f"alpha_tstat={wf_t:.2f} (bar: >{args.wf_min_alpha_t}), "
+            f"alpha={wf_summary['alpha']:.2%}/yr, beta={wf_summary['beta']:.2f}, "
+            f"information_ratio={wf_summary['information_ratio']:.3f}, "
+            f"sharpe={wf_summary['sharpe_ratio']:.3f} vs benchmark "
+            f"{wf_summary['benchmark_sharpe']:.3f}, "
+            f"max_drawdown={wf_summary['max_drawdown']:.3%}"
         )
 
         gate = validate_holdout_promotion(
@@ -214,23 +217,24 @@ def main():
             embargo_periods=args.forward_periods,
             top_pct=args.top_quantile,
             commission=args.commission,
-            min_sharpe=args.min_sharpe,
+            min_sharpe=args.min_alpha_t,
         )
         sharpe = gate["summary"]["sharpe_ratio"]
-        holdout_ir = gate["value"]
+        holdout_t = gate["value"]
         holdout_dates = gate["holdout_dates"]
         logger.info(
             f"Holdout artifact gate ({holdout_dates.min().date()} -> {holdout_dates.max().date()}, "
-            f"{len(holdout_dates)} dates): information_ratio={holdout_ir:.3f} "
-            f"(bar: >{args.min_sharpe}), sharpe={sharpe:.3f}, "
+            f"{len(holdout_dates)} dates): alpha_tstat={holdout_t:.2f} "
+            f"(bar: >{args.min_alpha_t}), alpha={gate['summary']['alpha']:.2%}/yr, "
+            f"beta={gate['summary']['beta']:.2f}, sharpe={sharpe:.3f}, "
             f"max_drawdown={gate['summary']['max_drawdown']:.3%}"
         )
 
         failures = []
         if not wf_gate["passed"]:
-            failures.append(f"walk-forward information ratio {wf_ir:.3f} <= {args.wf_min_sharpe}")
+            failures.append(f"walk-forward alpha t-stat {wf_t:.2f} <= {args.wf_min_alpha_t}")
         if not gate["passed"]:
-            failures.append(f"holdout information ratio {holdout_ir:.3f} <= {args.min_sharpe}")
+            failures.append(f"holdout alpha t-stat {holdout_t:.2f} <= {args.min_alpha_t}")
 
         if failures and not args.force:
             logger.error(
@@ -247,14 +251,16 @@ def main():
         gate_metadata = {
             "gates_skipped": False,
             "holdout_sharpe": sharpe,
-            "holdout_information_ratio": holdout_ir,
+            "holdout_alpha_tstat": holdout_t,
+            "holdout_information_ratio": gate["summary"]["information_ratio"],
             "holdout_summary": gate["summary"],
             "holdout_start": str(holdout_dates.min().date()),
             "holdout_end": str(holdout_dates.max().date()),
             "holdout_passed": gate["passed"],
-            "wf_sharpe": wf_sharpe,
-            "wf_information_ratio": wf_ir,
-            "wf_summary": wf_gate["summary"],
+            "wf_sharpe": wf_summary["sharpe_ratio"],
+            "wf_alpha_tstat": wf_t,
+            "wf_information_ratio": wf_summary["information_ratio"],
+            "wf_summary": wf_summary,
             "wf_splits": args.wf_splits,
             "wf_oos_days": wf_gate["n_days"],
             "wf_passed": wf_gate["passed"],

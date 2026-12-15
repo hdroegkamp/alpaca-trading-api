@@ -224,7 +224,7 @@ class TestValidateWalkForwardPromotion:
 
 
 class TestLongOnlyGates:
-    def test_long_only_gates_on_information_ratio(self):
+    def test_long_only_gates_on_alpha_tstat(self):
         panel, labeled = _make_panels(signal_strength=5.0, seed=7)
 
         result = validate_walk_forward_promotion(
@@ -234,14 +234,14 @@ class TestLongOnlyGates:
             model_params=_SMALL_MODEL_PARAMS,
             n_splits=3,
             top_pct=0.25,
-            min_sharpe=0.5,
         )
 
-        assert result["metric"] == "information_ratio"
-        assert result["value"] == result["summary"]["information_ratio"]
+        assert result["metric"] == "alpha_tstat"
+        assert result["value"] == result["summary"]["alpha_tstat"]
+        assert result["min_sharpe"] == 2.0  # default walk-forward bar for alpha t
         assert result["passed"] is True
 
-    def test_long_only_noise_fails_on_information_ratio(self):
+    def test_long_only_noise_fails_on_alpha_tstat(self):
         panel, labeled = _make_panels(signal_strength=0.0, seed=8)
 
         result = validate_walk_forward_promotion(

@@ -118,6 +118,63 @@ class PerformanceMetrics:
         return float(wins / losses)
 
     @staticmethod
+    def alpha_beta(
+        returns: pd.Series, market: pd.Series, periods: int = 252
+    ) -> Dict[str, float]:
+        """Beta-adjusted alpha: OLS of ``returns = a + beta * market + e``.
+
+        A book that just holds more market risk than its benchmark (beta > 1)
+        beats it in rising markets without any selection skill; its excess
+        return and information ratio reward that. Alpha is the intercept: the
+        return left after removing ``beta`` times the market's.
+
+        Args:
+            returns: Period returns of the book.
+            market: Period returns of the benchmark, aligned by index.
+            periods: Periods per year, to annualize.
+
+        Returns:
+            Dict with ``alpha`` (annualized intercept, ``a * periods``),
+            ``beta``, ``alpha_tstat`` (intercept over its OLS standard error),
+            ``residual_volatility`` (annualized) and ``appraisal_ratio``
+            (alpha over residual volatility: a beta-adjusted information
+            ratio, roughly ``alpha_tstat / sqrt(years)``). All NaN with
+            fewer than 3 aligned periods or a constant market.
+        """
+        df = pd.concat([returns, market], axis=1, join="inner").dropna()
+        nan = float("nan")
+        out = {
+            "alpha": nan,
+            "beta": nan,
+            "alpha_tstat": nan,
+            "residual_volatility": nan,
+            "appraisal_ratio": nan,
+        }
+        n = len(df)
+        if n < 3:
+            return out
+        y = df.iloc[:, 0].to_numpy(dtype=float)
+        x = df.iloc[:, 1].to_numpy(dtype=float)
+        x_mean = x.mean()
+        sxx = float(((x - x_mean) ** 2).sum())
+        if sxx == 0:
+            return out
+
+        beta = float(((x - x_mean) * (y - y.mean())).sum() / sxx)
+        a = float(y.mean() - beta * x_mean)
+        resid = y - a - beta * x
+        s2 = float((resid**2).sum() / (n - 2))
+        se_a = np.sqrt(s2 * (1.0 / n + x_mean**2 / sxx))
+
+        out["alpha"] = a * periods
+        out["beta"] = beta
+        out["residual_volatility"] = float(np.sqrt(s2 * periods))
+        if s2 > 1e-12 * float(y.var()):  # else an exact fit: t-stat undefined
+            out["alpha_tstat"] = float(a / se_a)
+            out["appraisal_ratio"] = float(a / np.sqrt(s2) * np.sqrt(periods))
+        return out
+
+    @staticmethod
     def calculate_all(
         returns: pd.Series, equity: pd.Series, periods: int = 252
     ) -> Dict[str, float]:

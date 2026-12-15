@@ -8,12 +8,14 @@ data/live/paper_run_eval.csv (one row per evaluated session).
 Method, in src/trading/execution/paper_eval.py: book return from closing
 equity; benchmark = equal-weight universe return x fraction invested at the
 previous close; excess = book - benchmark; IR = annualized Sharpe of the
-excess. The run starts at the first LIVE rebalance in equity_log.csv, and
-returns start the session after it.
+excess. The headline is the beta-adjusted alpha: the intercept of the book's
+daily return regressed on the universe's, with its t-stat, so a book that
+just holds high-beta stocks in a rising market isn't credited with skill.
+The run starts at the first LIVE rebalance in equity_log.csv, and returns
+start the session after it.
 
-Expect the IR's standard error (printed) to dwarf it for a long time: at an
-IR of ~0.3, a few months can only flag an operational fault or a badly
-broken model, not confirm an edge.
+Expect the alpha t-stat to stay inside +/-2 for a long time: a few months can
+only flag an operational fault or a badly broken model, not confirm an edge.
 
 Usage:
     python scripts/evaluate_paper_run.py
@@ -32,6 +34,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+import numpy as np
 import pandas as pd
 from alpaca.common.enums import Sort
 from alpaca.trading.client import TradingClient
@@ -45,6 +48,14 @@ from src.trading.execution.paper_eval import evaluate_paper_run, holdings_from_f
 NY = "America/New_York"
 EQUITY_LOG = Path("data/live/equity_log.csv")
 OUTPUT = Path("data/live/paper_run_eval.csv")
+
+# The deployed configuration (pooled RF, raw 21d label, 21d rebalance,
+# liquid_top200_2016) in evaluate_walk_forward.py, pre-hold-out, net of costs.
+# See docs/research_log.md (2026-12-14).
+RESEARCH_BETA = 1.23
+RESEARCH_ALPHA_T = 0.14
+# Below this, a daily regression's t-stat is too fragile to quote without a warning.
+MIN_SESSIONS_FOR_T = 60
 
 
 def session_dates(timestamps) -> pd.DatetimeIndex:
@@ -174,9 +185,28 @@ def main():
         print(f"  Tracking error (ann.)      {s['tracking_error']:.2%}")
         print(
             f"  Information ratio (ann.)   {s['information_ratio']:+.2f}"
-            f"   (standard error ~{s['ir_standard_error']:.1f}; "
-            "research walk-forward net IR was 0.28)"
+            f"   (standard error ~{s['ir_standard_error']:.1f}; not beta-adjusted)"
         )
+    print("\nBeta-adjusted (daily book return regressed on the equal-weight universe):")
+    if np.isnan(s["beta"]):
+        print("  Needs at least 3 sessions.")
+    else:
+        print(
+            f"  Beta                       {s['beta']:.2f}"
+            f"   (~{s['avg_invested']:.0%} invested; {RESEARCH_BETA:.2f} x that if the picks "
+            "behave as in research)"
+        )
+        print(
+            f"  Alpha (ann.)               {s['alpha']:+.2%}"
+            f"   t-stat {s['alpha_tstat']:+.2f}  (research walk-forward t-stat "
+            f"{RESEARCH_ALPHA_T:+.2f}; |t| < 2 is indistinguishable from zero)"
+        )
+        print(f"  Residual volatility (ann.) {s['residual_volatility']:.2%}")
+        if s["n_days"] < MIN_SESSIONS_FOR_T:
+            print(
+                f"  Only {s['n_days']} sessions ({s['n_days'] - 2} degrees of freedom): the "
+                f"alpha, beta and t-stat are noise until roughly {MIN_SESSIONS_FOR_T}+ sessions."
+            )
     if args.daily:
         print("\n" + daily.to_string(float_format=lambda x: f"{x:.4f}"))
     print(f"\nDaily rows written to {OUTPUT}")

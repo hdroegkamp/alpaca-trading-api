@@ -8,14 +8,21 @@ net of real fill prices. The book is only partly invested (``--capital-fraction`
 plus whole-share rounding), and uninvested cash earns nothing on paper. It is
 therefore compared with a *matched* benchmark: the equal-weight universe
 return scaled by the fraction invested at the previous close,
-``w[t-1] * ew[t]``. The excess over that is what the model's picks added, and
-its Sharpe is the information ratio (IR) the research gates use.
+``w[t-1] * ew[t]``. The excess over that, and its Sharpe (the information
+ratio, IR), still credit the picks for holding higher-beta stocks than the
+universe: in a rising market that alone beats the benchmark. So the headline
+number is the beta-adjusted alpha: regress the book's daily return on the
+universe's, ``book = a + beta * ew + e``. The fitted beta absorbs both the
+fraction invested and the picks' own beta; the intercept ``a`` (annualized
+as ``alpha``) and its t-stat are what the research gates use.
 """
 
 from typing import Any, Dict, Iterable, Tuple
 
 import numpy as np
 import pandas as pd
+
+from ..backtest.metrics import PerformanceMetrics
 
 TRADING_DAYS = 252
 
@@ -63,8 +70,10 @@ def evaluate_paper_run(
     Returns:
         ``(daily, summary)``. ``daily`` has one row per evaluated session
         with ``book``, ``ew``, ``invested`` (previous close), ``matched``
-        and ``excess``. ``summary`` is empty-safe: with no evaluated
-        sessions it holds ``n_days = 0`` and nothing else.
+        and ``excess``. ``summary`` adds the regression of ``book`` on
+        ``ew`` (``alpha``, ``beta``, ``alpha_tstat``, ``residual_volatility``,
+        ``appraisal_ratio``). It is empty-safe: with no evaluated sessions it
+        holds ``n_days = 0`` and nothing else.
     """
     dates = equity.index.intersection(closes.index).sort_values()
     dates = dates[dates >= start]
@@ -119,4 +128,7 @@ def evaluate_paper_run(
         )
         # SE of an annualized Sharpe-type ratio is about 1/sqrt(years).
         summary["ir_standard_error"] = float(np.sqrt(TRADING_DAYS / n))
+    # Book on universe: alpha, beta, alpha_tstat, residual_volatility,
+    # appraisal_ratio (all NaN below 3 sessions).
+    summary.update(PerformanceMetrics.alpha_beta(daily["book"], daily["ew"], TRADING_DAYS))
     return daily, summary

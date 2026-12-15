@@ -27,10 +27,12 @@ live rebalance actually sees.
 
 What a gate measures depends on the book (:func:`gate_metric`): a long/short
 book is judged on its Sharpe; a long-only book (``bottom_pct=0``, the default)
-on its information ratio over the equal-weight universe. A long-only book's
-own Sharpe mostly reflects the market — in a bull run it clears a Sharpe bar
-just by being long — so ``min_sharpe`` is applied to the Sharpe of its
-*active* returns instead.
+on the t-stat of its beta-adjusted alpha over the equal-weight universe
+(``PerformanceMetrics.alpha_beta``). A long-only book's own Sharpe mostly
+reflects the market, and even its information ratio over the universe
+rewards a book that just holds higher-beta stocks in a rising market (the
+pooled RF's 0.38 walk-forward IR came from a beta of ~1.2, with no
+selection skill). The regression's intercept removes that.
 """
 
 from typing import Any, Dict, List, Optional
@@ -42,9 +44,14 @@ from .panel_split import assert_no_leakage, panel_holdout_split
 from .pooled_model import PooledForestModel
 
 
+# Default walk-forward bar per gate metric. A t-stat of 2 over ~8 years of
+# out-of-sample days asks for a beta-adjusted IR (appraisal ratio) of ~0.7.
+WALK_FORWARD_BARS = {"alpha_tstat": 2.0, "sharpe_ratio": 0.5}
+
+
 def gate_metric(bottom_pct: float) -> str:
-    """Summary key a gate compares to its bar: IR for long-only, Sharpe for long/short."""
-    return "information_ratio" if bottom_pct == 0 else "sharpe_ratio"
+    """Summary key a gate compares to its bar: alpha t-stat for long-only, Sharpe for long/short."""
+    return "alpha_tstat" if bottom_pct == 0 else "sharpe_ratio"
 
 
 def _check_backtest_panel(
@@ -143,7 +150,7 @@ def validate_walk_forward_promotion(
     top_pct: float = 0.2,
     bottom_pct: float = 0.0,
     commission: float = 0.001,
-    min_sharpe: float = 0.5,
+    min_sharpe: Optional[float] = None,
     target_col: str = "target",
     date_col: str = "date",
 ) -> Dict[str, Any]:
@@ -160,10 +167,11 @@ def validate_walk_forward_promotion(
         bottom_pct: Short-leg fraction for the backtest's book (0 = long-only).
         commission: Flat commission fraction on turnover.
         min_sharpe: Promotion bar — the stitched out-of-sample
-            :func:`gate_metric` (Sharpe, or for long-only the information
-            ratio), net of ``commission``, must exceed this. Default 0.5:
-            over years of OOS dates its standard error is ~0.3, so this asks
-            for an edge that is unlikely to be noise, not merely positive.
+            :func:`gate_metric` (Sharpe, or for long-only the alpha t-stat),
+            net of ``commission``, must exceed this. Default
+            ``WALK_FORWARD_BARS[metric]``: Sharpe 0.5 (its standard error
+            over years of OOS dates is ~0.3) or alpha t-stat 2.0 — an edge
+            unlikely to be noise, not merely positive.
         target_col: Binary target column.
         date_col: Column identifying each cross-section.
 
@@ -187,9 +195,11 @@ def validate_walk_forward_promotion(
     )
     metric = gate_metric(bottom_pct)
     value = wf["summary"][metric]
+    if min_sharpe is None:
+        min_sharpe = WALK_FORWARD_BARS[metric]
     return {
         **wf,
-        "passed": value > min_sharpe,
+        "passed": bool(value > min_sharpe),
         "n_days": len(wf["results"]),
         "metric": metric,
         "value": value,
@@ -233,7 +243,7 @@ def validate_holdout_promotion(
             (0 = long-only).
         commission: Flat commission fraction on turnover.
         min_sharpe: Promotion bar — the holdout :func:`gate_metric` (Sharpe,
-            or for long-only the information ratio) must exceed this to pass.
+            or for long-only the alpha t-stat) must exceed this to pass.
             Default 0.0 (must beat its bar out-of-sample; rejects only an
             obviously broken retrain — too short a window to certify an
             edge, which is :func:`validate_walk_forward_promotion`'s job).
@@ -281,7 +291,7 @@ def validate_holdout_promotion(
     metric = gate_metric(bottom_pct)
 
     return {
-        "passed": summary[metric] > min_sharpe,
+        "passed": bool(summary[metric] > min_sharpe),
         "summary": summary,
         "holdout_dates": split["holdout_dates"],
         "book": backtest.book,

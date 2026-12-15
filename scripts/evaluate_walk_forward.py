@@ -12,23 +12,27 @@ but are backtested on the *full* panel — every symbol on every date, as the
 live rebalance sees it (see src/trading/ml/promotion.py).
 
 The book is long-only (top --top-pct names, equal weight), so every result
-is shown next to an equal-weight benchmark of the whole universe; the
-information ratio (IR — Sharpe of the book's return over that benchmark) is
-the number that measures stock-picking skill. A long-only book's own Sharpe
-is mostly the market's.
+is shown next to an equal-weight benchmark of the whole universe. The book's
+daily return is regressed on the benchmark's: the intercept (alpha) and its
+t-stat measure stock-picking skill, and are what the promotion gate uses
+(t > 2). The information ratio (IR, Sharpe of book minus benchmark) is still
+shown, but it credits a book for simply holding higher-beta stocks in a
+rising market. A long-only book's own Sharpe is mostly the market's.
 
 Everything on or after --holdout-start is excluded, including the last
 --forward-periods dates before it (their labels would reach into it), so
 method comparisons here never touch the untouched hold-out.
 
 Reports:
-  - per-fold net IR, net/gross Sharpe, benchmark Sharpe, return, max drawdown
-  - stitched out-of-sample IR and Sharpe, net of --commission and of
-    --alt-commission
+  - per-fold net alpha, alpha t-stat, beta, IR, Sharpe, benchmark Sharpe,
+    return, max drawdown
+  - stitched out-of-sample alpha t-stat, alpha, beta, IR and Sharpe, net of
+    --commission and of --alt-commission
   - rank IC (Spearman of score vs the label-horizon forward return), with a
     t-stat over non-overlapping dates
   - the same IC for simple raw-feature baselines (does the model add anything?)
-  - a random-score null for the stitched Sharpe (same cadence and costs)
+  - a random-score null for the stitched alpha t-stat and IR (same cadence
+    and costs)
   - how often a rolling --window-day Sharpe clears 0 (how noisy a short gate is)
 
 Usage:
@@ -231,29 +235,37 @@ def main():
 
     # --- Per-fold portfolio performance ---------------------------------
     print(f"\nPer-fold out-of-sample results (long-only, commission={args.commission}):")
-    print(f"{'fold':>4}  {'test window':<25} {'days':>5} {'net IR':>7} {'net SR':>7} "
-          f"{'gross SR':>8} {'bench SR':>8} {'net ret':>8} {'bench ret':>9} {'max DD':>8}")
-    n_net_pos = n_gross_pos = 0
+    print(f"{'fold':>4}  {'test window':<25} {'days':>5} {'alpha':>7} {'alpha t':>7} "
+          f"{'beta':>5} {'net IR':>7} {'net SR':>7} {'bench SR':>8} {'net ret':>8} "
+          f"{'bench ret':>9} {'max DD':>8}")
+    n_alpha_pos = n_ir_pos = 0
     for f in folds:
         _, net = _backtest(panel, [f], feature_cols, args, args.commission)
-        _, gross = _backtest(panel, [f], feature_cols, args, 0.0)
-        n_net_pos += net["information_ratio"] > 0
-        n_gross_pos += gross["information_ratio"] > 0
+        n_alpha_pos += net["alpha"] > 0
+        n_ir_pos += net["information_ratio"] > 0
         td = f["test_dates"]
         window = f"{td.min().date()} -> {td.max().date()}"
-        print(f"{f['fold']:>4}  {window:<25} {len(td):>5} {net['information_ratio']:>7.2f} "
-              f"{net['sharpe_ratio']:>7.2f} {gross['sharpe_ratio']:>8.2f} "
-              f"{net['benchmark_sharpe']:>8.2f} {net['total_return']:>8.1%} "
-              f"{net['benchmark_total_return']:>9.1%} {net['max_drawdown']:>8.1%}")
-    print(f"Folds beating the benchmark (IR > 0): net {n_net_pos}/{len(folds)}; "
-          f"gross {n_gross_pos}/{len(folds)}")
+        print(f"{f['fold']:>4}  {window:<25} {len(td):>5} {net['alpha']:>7.1%} "
+              f"{net['alpha_tstat']:>7.2f} {net['beta']:>5.2f} {net['information_ratio']:>7.2f} "
+              f"{net['sharpe_ratio']:>7.2f} {net['benchmark_sharpe']:>8.2f} "
+              f"{net['total_return']:>8.1%} {net['benchmark_total_return']:>9.1%} "
+              f"{net['max_drawdown']:>8.1%}")
+    print(f"Folds with positive net alpha: {n_alpha_pos}/{len(folds)} "
+          f"(positive net IR, not beta-adjusted: {n_ir_pos}/{len(folds)})")
 
     # --- Stitched OOS curve ---------------------------------------------
     net_results, net_summary = wf["results"], wf["summary"]
     _, alt_summary = _backtest(panel, folds, feature_cols, args, args.alt_commission)
     _, gross_summary = _backtest(panel, folds, feature_cols, args, 0.0)
     n_days = len(net_results)
-    print(f"\nStitched OOS ({n_days} days): IR net@{args.commission} "
+    print(f"\nStitched OOS ({n_days} days), book regressed on the equal-weight benchmark:")
+    print(f"  alpha t-stat net@{args.commission} {net_summary['alpha_tstat']:+.2f} "
+          f"(gate bar > 2.0), net@{args.alt_commission} {alt_summary['alpha_tstat']:+.2f}, "
+          f"gross {gross_summary['alpha_tstat']:+.2f}")
+    print(f"  alpha net@{args.commission} {net_summary['alpha']:+.2%}/yr, beta "
+          f"{net_summary['beta']:.2f}, residual vol {net_summary['residual_volatility']:.1%}, "
+          f"appraisal ratio {net_summary['appraisal_ratio']:+.2f}")
+    print(f"  IR (not beta-adjusted) net@{args.commission} "
           f"{net_summary['information_ratio']:.2f}, net@{args.alt_commission} "
           f"{alt_summary['information_ratio']:.2f}, gross {gross_summary['information_ratio']:.2f}")
     print(f"  Sharpe net@{args.commission} {net_summary['sharpe_ratio']:.2f} vs equal-weight "
@@ -306,17 +318,21 @@ def main():
 
     # --- Random-score null ----------------------------------------------
     if args.n_null > 0:
-        null_sharpes = []
+        null_t, null_ir = [], []
         for seed in range(args.n_null):
             rand_folds = [{**f, "model": _RandomScorer(seed * 1000 + f["fold"])} for f in folds]
             _, s = _backtest(panel, rand_folds, feature_cols, args, args.commission)
-            null_sharpes.append(s["information_ratio"])
-        null_sharpes = np.array(null_sharpes)
-        pct = (null_sharpes < net_summary["information_ratio"]).mean()
-        print(f"\nRandom-score null ({args.n_null} trials, same cadence/costs): mean IR "
-              f"{null_sharpes.mean():.2f}, 5th-95th pct [{np.percentile(null_sharpes, 5):.2f}, "
-              f"{np.percentile(null_sharpes, 95):.2f}] — model beats {pct:.0%} of random books "
-              "(random books also churn more, so compare gross Sharpe too)")
+            null_t.append(s["alpha_tstat"])
+            null_ir.append(s["information_ratio"])
+        null_t, null_ir = np.array(null_t), np.array(null_ir)
+        print(f"\nRandom-score null ({args.n_null} trials, same cadence/costs; random books "
+              "churn more, so compare gross too):")
+        print(f"  alpha t-stat: mean {null_t.mean():+.2f}, 5th-95th pct "
+              f"[{np.percentile(null_t, 5):+.2f}, {np.percentile(null_t, 95):+.2f}] — model beats "
+              f"{(null_t < net_summary['alpha_tstat']).mean():.0%} of random books")
+        print(f"  IR:           mean {null_ir.mean():+.2f}, 5th-95th pct "
+              f"[{np.percentile(null_ir, 5):+.2f}, {np.percentile(null_ir, 95):+.2f}] — model beats "
+              f"{(null_ir < net_summary['information_ratio']).mean():.0%} of random books")
 
     # --- How noisy is a short gate? --------------------------------------
     r = net_results["active_return"]
